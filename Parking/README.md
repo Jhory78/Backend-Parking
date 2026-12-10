@@ -92,6 +92,7 @@ Todas las rutas son relativas a `/pk/api` y, salvo login y logout, requieren `Au
 | `POST` | `/entries` | autenticado | 03–11 |
 | `POST` | `/entries/exit` | autenticado | — |
 | `GET` | `/entries/active` | autenticado | 10 |
+| `GET` | `/audit-log?action=&entityType=&entityId=&actorId=&from=&to=&page=&size=` | ADMIN | — |
 
 Los errores siempre tienen el formato `ApiError`: `timestamp`, `status`, `error`, `message`, `path` y,
 en errores de validación, `fieldErrors`.

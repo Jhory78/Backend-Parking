@@ -6,17 +6,17 @@
 src/main/java/com/parking
 ├── ParkingApplication.java
 ├── domain/                         Núcleo: reglas de negocio. Java puro (+ anotaciones JPA)
-│   ├── entity/                     User, ParkingSpace, VehicleEntry, LicensePlate, Occupancy, AccessToken, enums...
+│   ├── entity/                     User, ParkingSpace, VehicleEntry, LicensePlate, Occupancy, AuditEntry, enums...
 │   └── exception/                  BusinessRuleException (409), ResourceNotFoundException (404) y sus hijas
 ├── application/                    Casos de uso. No conoce HTTP, Spring Security ni JWT
 │   ├── port/
 │   │   ├── in/                     Puertos de entrada: *UseCase (interfaces) y *Command
 │   │   └── out/                    Puertos de salida: *Port (interfaces)
-│   └── usecase/                    Implementaciones: UserService, AuthService, SpaceService, EntryService
+│   └── usecase/                    Implementaciones: UserService, AuthService, SpaceService, EntryService, BackupService, AuditService
 └── infrastructure/                 Adaptadores y detalles técnicos
     ├── adapter/
     │   ├── in/rest/                Adaptador de entrada HTTP
-    │   │   ├── controller/         AuthController, UserController, SpaceController, EntryController
+    │   │   ├── controller/         AuthController, UserController, SpaceController, EntryController, BackupController, AuditLogController
     │   │   ├── dto/                Records de entrada/salida con validaciones (@Valid)
     │   │   ├── exception/          ApiError, GlobalExceptionHandler
     │   │   └── mapper/             DTO ↔ comando / dominio
@@ -83,6 +83,8 @@ limitadas y verificadas por ArchUnit:
 | Cuentas (RF-43..45) | `CreateUserUseCase`, `UpdateUserUseCase`, `ChangeUserStatusUseCase`, `FindUsersUseCase` | `UserService` | `UserRepositoryPort`, `PasswordHasherPort` | `UserPersistenceAdapter`, `BCryptPasswordHasher`, `UserController` |
 | Espacios (RF-16..22) | `FindSpacesUseCase`, `ChangeSpaceStatusUseCase`, `SpaceAllocationUseCase`, `SynchronizeEntryBarrierUseCase` | `SpaceService` | `SpaceRepositoryPort`, `OccupancyNotifierPort`, `EntryBarrierPort` | `SpacePersistenceAdapter`, `SseOccupancyNotifierAdapter`, `SimulatedEntryBarrierAdapter`, `SpaceController`, `EntryBarrierInitializer` |
 | Ingresos y salidas (Sprint 3: RF-01..11) | `RecognizePlateUseCase`, `RegisterEntryUseCase`, `RegisterExitUseCase`, `FindEntriesUseCase` | `EntryService` (usa `SpaceAllocationUseCase`) | `PlateRecognitionPort`, `VehicleEntryRepositoryPort` | `PlateRecognizerAdapter`, `VehicleEntryPersistenceAdapter`, `EntryController` |
+| Copias de seguridad (RF-54, RF-55) | `DatabaseBackupUseCase` | `BackupService` | `DatabaseBackupPort` | `PgDumpBackupAdapter`, `BackupController` |
+| Auditoría | `RecordAuditEventUseCase`, `FindAuditLogUseCase` | `AuditService` (lo usan todos los servicios que cambian datos) | `AuditLogRepositoryPort`, `CurrentActorPort` | `AuditLogPersistenceAdapter`, `SecurityContextCurrentActorAdapter`, `AuditLogController` |
 
 ### Ingresos y salidas (Sprint 3)
 
@@ -99,6 +101,36 @@ limitadas y verificadas por ArchUnit:
   columna `vehicle_entries.active_plate` (`UNIQUE`; vale la placa mientras el ingreso está activo y `NULL` después).
 - **Cambiar de motor OCR:** escribir otro adaptador de `PlateRecognitionPort` (por ejemplo un microservicio Python
   con PaddleOCR) y retirar `@Component` de `PlateRecognizerAdapter` o elegir uno con `@Profile`.
+
+### Auditoría
+
+Tabla `audit_log` (migración V6): quién hizo qué, sobre qué registro y cuándo. Se consulta con `GET /audit-log`
+(solo ADMIN), con filtros opcionales `action`, `entityType`, `entityId`, `actorId`, `from`, `to` y paginación.
+
+| Acción | Registro | Quién hace la acción |
+|---|---|---|
+| `LOGIN_SUCCEEDED` | `USER` | la cuenta que inicia sesión |
+| `LOGIN_FAILED` | ninguno | sin `actorId`: solo el correo intentado; el motivo va en `new_value` |
+| `USER_CREATED`, `USER_UPDATED`, `USER_STATUS_CHANGED` | `USER` | el administrador |
+| `SPACE_STATUS_CHANGED` (solo cambios manuales) | `PARKING_SPACE` | usuario autenticado |
+| `VEHICLE_ENTRY_REGISTERED`, `VEHICLE_EXIT_REGISTERED` | `VEHICLE_ENTRY` | el operario |
+| `BACKUP_CREATED`, `BACKUP_DOWNLOADED`, `BACKUP_RESTORED` | `BACKUP` (nombre del archivo) | el administrador |
+
+- **Cómo se registra:** cada servicio llama a `RecordAuditEventUseCase.record(...)` después de un cambio exitoso,
+  dentro de su transacción: si el cambio se deshace, su registro también. Las operaciones rechazadas no se
+  registran (salvo los logins fallidos).
+- **Quién:** `CurrentActorPort` da la cuenta de la petición, así los casos de uso no la reciben en cada llamada.
+  El login y los ingresos indican el actor de forma explícita (`AuditEvent.by(...)`).
+- **Valores:** `old_value` y `new_value` con el formato `campo=valor; campo=valor`. En `USER_UPDATED` solo los
+  campos que cambiaron. **Nunca se guardan contraseñas ni sus hashes**: solo `passwordChanged=true`.
+- **Solo se agrega:** `AuditEntry` no tiene métodos para modificarse, sus columnas son `updatable = false` y ni el
+  puerto ni el repositorio exponen actualizar o borrar. `actor_id` no tiene clave foránea: el registro no depende
+  de que la cuenta siga existiendo, y `actor_email` guarda una copia del correo.
+- **Restaurar una copia** reemplaza también `audit_log`: se pierden los registros posteriores a la copia.
+  `BACKUP_RESTORED` se escribe después de restaurar, como primer registro del log restaurado.
+
+Para auditar un caso de uso nuevo: agregar la acción a `AuditAction` (y el tipo a `AuditEntityType` si hace
+falta) e inyectar `RecordAuditEventUseCase` en el servicio.
 
 ## Cómo agregar un caso de uso
 
@@ -148,8 +180,8 @@ La carpeta `src/test` replica los paquetes de `src/main`.
 |---|---|---|
 | Arquitectura | `HexagonalArchitectureTest` (9 reglas de dependencias) | ms |
 | Dominio | `domain/entity/*Test` (incluye `LicensePlateTest`: normalización, formatos y corrección del OCR) | ms |
-| Casos de uso | `application/usecase/UserServiceTest`, `AuthServiceTest` (adaptadores en memoria, sin Spring) | ms |
-| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia): API real con MockMvc | s |
+| Casos de uso | `application/usecase/UserServiceTest`, `AuthServiceTest` (adaptadores en memoria, sin Spring; incluyen lo que se audita) | ms |
+| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
 | Migraciones | `infrastructure/adapter/out/persistence/UsersSchemaMigrationTest`, `VehicleEntriesSchemaMigrationTest` | s |
 
 > En Windows, si `mvn clean` no logra borrar `target/` (la extensión Java de VS Code bloquea archivos),

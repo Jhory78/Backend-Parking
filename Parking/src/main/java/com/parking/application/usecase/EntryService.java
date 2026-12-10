@@ -2,6 +2,7 @@ package com.parking.application.usecase;
 
 import com.parking.application.port.in.FindEntriesUseCase;
 import com.parking.application.port.in.RecognizePlateUseCase;
+import com.parking.application.port.in.RecordAuditEventUseCase;
 import com.parking.application.port.in.RegisterEntryCommand;
 import com.parking.application.port.in.RegisterEntryUseCase;
 import com.parking.application.port.in.RegisterExitUseCase;
@@ -9,8 +10,13 @@ import com.parking.application.port.in.SpaceAllocationUseCase;
 import com.parking.application.port.out.PlateRecognitionPort;
 import com.parking.application.port.out.UserRepositoryPort;
 import com.parking.application.port.out.VehicleEntryRepositoryPort;
+import com.parking.domain.entity.AuditAction;
+import com.parking.domain.entity.AuditActor;
+import com.parking.domain.entity.AuditEntityType;
+import com.parking.domain.entity.AuditEvent;
 import com.parking.domain.entity.EntryHistoryPage;
 import com.parking.domain.entity.EntryHistoryQuery;
+import com.parking.domain.entity.EntryStatus;
 import com.parking.domain.entity.LicensePlate;
 import com.parking.domain.entity.ParkingSpace;
 import com.parking.domain.entity.PlateReading;
@@ -56,6 +62,7 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
     private final VehicleEntryRepositoryPort entryRepository;
     private final UserRepositoryPort userRepository;
     private final SpaceAllocationUseCase spaceAllocation;
+    private final RecordAuditEventUseCase auditLog;
     private final Clock clock;
 
     @Override
@@ -89,7 +96,13 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
 
         Instant entryTime = now();
         ParkingSpace space = spaceAllocation.assignFirstAvailable(vehicleType, plate, entryTime);
-        return entryRepository.save(VehicleEntry.register(plate, vehicleType, space, entryTime, operator));
+        VehicleEntry entry = entryRepository.save(VehicleEntry.register(plate, vehicleType, space, entryTime, operator));
+
+        auditLog.record(AuditEvent.of(AuditAction.VEHICLE_ENTRY_REGISTERED, AuditEntityType.VEHICLE_ENTRY, entry.getId())
+                .after(AuditEvent.values("plate", entry.getPlate(), "vehicleType", entry.getVehicleType(),
+                        "space", space.getCode(), "status", entry.getStatus()))
+                .by(AuditActor.of(operator)));
+        return entry;
     }
 
     @Override
@@ -99,9 +112,17 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
         VehicleEntry entry = entryRepository.findActiveByPlate(plate.value())
                 .orElseThrow(() -> new ActiveEntryNotFoundException(plate.value()));
 
+        EntryStatus oldStatus = entry.getStatus();
         entry.close(now());
         VehicleEntry closedEntry = entryRepository.save(entry);
         spaceAllocation.vacate(entry.getSpace().getId());
+
+        auditLog.record(AuditEvent.of(AuditAction.VEHICLE_EXIT_REGISTERED, AuditEntityType.VEHICLE_ENTRY,
+                        closedEntry.getId())
+                .before(AuditEvent.values("plate", closedEntry.getPlate(), "space", closedEntry.getSpace().getCode(),
+                        "status", oldStatus))
+                .after(AuditEvent.values("plate", closedEntry.getPlate(), "space", closedEntry.getSpace().getCode(),
+                        "status", closedEntry.getStatus(), "durationMinutes", closedEntry.durationMinutes())));
         return closedEntry;
     }
 

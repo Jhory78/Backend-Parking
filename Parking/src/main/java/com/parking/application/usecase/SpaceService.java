@@ -2,11 +2,15 @@ package com.parking.application.usecase;
 
 import com.parking.application.port.in.ChangeSpaceStatusUseCase;
 import com.parking.application.port.in.FindSpacesUseCase;
+import com.parking.application.port.in.RecordAuditEventUseCase;
 import com.parking.application.port.in.SpaceAllocationUseCase;
 import com.parking.application.port.in.SynchronizeEntryBarrierUseCase;
 import com.parking.application.port.out.EntryBarrierPort;
 import com.parking.application.port.out.OccupancyNotifierPort;
 import com.parking.application.port.out.SpaceRepositoryPort;
+import com.parking.domain.entity.AuditAction;
+import com.parking.domain.entity.AuditEntityType;
+import com.parking.domain.entity.AuditEvent;
 import com.parking.domain.entity.LicensePlate;
 import com.parking.domain.entity.Occupancy;
 import com.parking.domain.entity.OccupancyReport;
@@ -41,6 +45,7 @@ public class SpaceService implements FindSpacesUseCase, ChangeSpaceStatusUseCase
     private final SpaceRepositoryPort spaceRepository;
     private final OccupancyNotifierPort occupancyNotifier;
     private final EntryBarrierPort entryBarrier;
+    private final RecordAuditEventUseCase auditLog;
 
     @Override
     public List<ParkingSpace> findSpaces(VehicleType vehicleType, SpaceStatus status) {
@@ -61,13 +66,22 @@ public class SpaceService implements FindSpacesUseCase, ChangeSpaceStatusUseCase
         return new OccupancyState(OccupancyReport.of(spaceRepository.findAll()), entryBarrier.isBlocked());
     }
 
-    /** Also reacts to the new occupancy: real-time update and entry barrier at full capacity. */
+    /**
+     * Also reacts to the new occupancy: real-time update and entry barrier at full capacity.
+     * Only these manual changes are audited here; entries and exits are audited as such.
+     */
     @Override
     @Transactional
     public ParkingSpace changeStatus(Long spaceId, SpaceStatus newStatus) {
         ParkingSpace space = spaceRepository.findById(spaceId).orElseThrow(SpaceNotFoundException::new);
+        SpaceStatus oldStatus = space.getStatus();
         space.changeStatus(newStatus);
-        return saveAndPublish(space);
+
+        ParkingSpace savedSpace = saveAndPublish(space);
+        auditLog.record(AuditEvent.of(AuditAction.SPACE_STATUS_CHANGED, AuditEntityType.PARKING_SPACE, spaceId)
+                .before(AuditEvent.values("code", savedSpace.getCode(), "status", oldStatus))
+                .after(AuditEvent.values("code", savedSpace.getCode(), "status", savedSpace.getStatus())));
+        return savedSpace;
     }
 
     /** RF-07: a blocked barrier rejects the entry even before looking for a space. */
