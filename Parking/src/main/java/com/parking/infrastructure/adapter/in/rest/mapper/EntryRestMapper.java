@@ -1,6 +1,7 @@
 package com.parking.infrastructure.adapter.in.rest.mapper;
 
 import com.parking.application.port.in.RegisterEntryCommand;
+import com.parking.domain.entity.Charge;
 import com.parking.domain.entity.EntryHistoryPage;
 import com.parking.domain.entity.ParkingSpace;
 import com.parking.domain.entity.PlateRecognition;
@@ -38,7 +39,16 @@ public class EntryRestMapper {
                 entry.getExitTime(),
                 entry.durationMinutes(),
                 entry.getStatus(),
-                operator == null ? null : new EntryResponse.Operator(operator.getId(), operator.getName()));
+                operator == null ? null : new EntryResponse.Operator(operator.getId(), operator.getName()),
+                toSummary(entry.getCharge()));
+    }
+
+    private static EntryResponse.ChargeSummary toSummary(Charge charge) {
+        if (charge == null) {
+            return null;
+        }
+        return new EntryResponse.ChargeSummary(charge.rateType(), charge.hourlyRate(), charge.billedHours(),
+                charge.minimumApplied(), charge.amount());
     }
 
     public List<EntryResponse> toResponses(List<VehicleEntry> entries) {

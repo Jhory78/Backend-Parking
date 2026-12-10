@@ -92,13 +92,16 @@ Todas las rutas son relativas a `/pk/api` y, salvo login y logout, requieren `Au
 | `POST` | `/entries` | autenticado | 03–11 |
 | `POST` | `/entries/exit` | autenticado | — |
 | `GET` | `/entries/active` | autenticado | 10 |
+| `GET` | `/rates` | autenticado | 27 |
+| `POST` | `/payments` | autenticado | 30 |
 | `GET` | `/audit-log?action=&entityType=&entityId=&actorId=&from=&to=&page=&size=` | ADMIN | — |
 
 Los errores siempre tienen el formato `ApiError`: `timestamp`, `status`, `error`, `message`, `path` y,
 en errores de validación, `fieldErrors`.
 
 El contrato detallado de ingresos y salidas para el frontend está en
-[docs/API-INGRESOS-SALIDAS.md](docs/API-INGRESOS-SALIDAS.md).
+[docs/API-INGRESOS-SALIDAS.md](docs/API-INGRESOS-SALIDAS.md), y el de tarifas y cobro en
+[docs/API-COBROS.md](docs/API-COBROS.md). `POST /entries/exit` devuelve el resumen del cobro (RF-25..29).
 
 ## Tests
 

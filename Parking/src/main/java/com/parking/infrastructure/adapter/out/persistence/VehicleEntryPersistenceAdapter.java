@@ -42,6 +42,11 @@ public class VehicleEntryPersistenceAdapter implements VehicleEntryRepositoryPor
     }
 
     @Override
+    public Optional<VehicleEntry> findById(Long id) {
+        return springDataRepository.findById(id);
+    }
+
+    @Override
     public Optional<VehicleEntry> findActiveByPlate(String plate) {
         return springDataRepository.findByPlateAndStatus(plate, EntryStatus.ACTIVE);
     }

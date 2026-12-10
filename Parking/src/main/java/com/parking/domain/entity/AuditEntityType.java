@@ -7,5 +7,6 @@ public enum AuditEntityType {
     USER,
     PARKING_SPACE,
     VEHICLE_ENTRY,
+    PAYMENT,
     BACKUP
 }

@@ -1,0 +1,177 @@
+# Contrato API: tarifas y cobro (Sprint 4)
+
+Para el equipo de frontend. Cubre RF-25 a RF-30. Las generalidades (base URL, token, fechas en UTC, formato de
+errores) son las de [API-INGRESOS-SALIDAS.md](API-INGRESOS-SALIDAS.md).
+
+- **Montos:** pesos colombianos enteros, sin decimales (`9000` es $9.000).
+- **Pueden usarlo** `ADMIN` y `OPERATOR`.
+
+## Flujo
+
+```
+POST /entries/exit ──► muestra charge (resumen, RF-29) ──► el usuario paga ──► POST /payments (RF-30)
+```
+
+1. `POST /entries/exit` cierra el ingreso, **calcula el cobro** y libera la plaza. La respuesta trae `charge`.
+2. El operario muestra el resumen y cobra.
+3. `POST /payments` registra el pago con el `id` del ingreso y el método. **El monto no se envía**: es el calculado
+   en la salida.
+
+## Reglas del cobro
+
+| Regla | Ejemplo |
+|---|---|
+| Cada hora empezada se cobra completa (hora o fracción) | 2 h 05 min = 3 horas |
+| La tarifa se elige por la **hora de salida** (hora de Bogotá) y se aplica a toda la estadía | Entra 17:00, sale 19:30 → 3 horas a tarifa nocturna |
+| Prioridad: festivo, luego nocturna, luego normal | Sale un 25 de diciembre a las 21:00 → festiva |
+| Si el resultado es menor que la tarifa mínima, se cobra la mínima | Moto 20 min: 1 × 1.200 < 1.500 → 1.500 |
+
+Valores iniciales (los configurará el administrador en el Sprint 5):
+
+| | Normal | Nocturna (19:00 a 06:00) | Festiva |
+|---|---|---|---|
+| Carro | 3.000 / hora | 3.500 / hora | 4.000 / hora |
+| Moto | 1.200 / hora | 1.500 / hora | 1.800 / hora |
+
+Tarifa mínima: 1.500. Festivos: los de Colombia de 2026 y 2027.
+
+---
+
+## `GET /rates`: tarifa vigente (RF-27)
+
+**200 OK**
+
+```json
+{
+  "rates": [
+    { "vehicleType": "CAR", "standard": 3000, "night": 3500, "holiday": 4000 },
+    { "vehicleType": "MOTORCYCLE", "standard": 1200, "night": 1500, "holiday": 1800 }
+  ],
+  "nightStart": "19:00",
+  "nightEnd": "06:00",
+  "minimumCharge": 1500,
+  "timeZone": "America/Bogota",
+  "applicableNow": "STANDARD",
+  "upcomingHolidays": [
+    { "date": "2026-12-25", "name": "Navidad" },
+    { "date": "2027-01-01", "name": "Año Nuevo" }
+  ]
+}
+```
+
+| Campo | Significado |
+|---|---|
+| `nightStart`, `nightEnd` | Horario nocturno en hora local; `nightEnd` es exclusivo y puede ser menor que `nightStart` (cruza la medianoche) |
+| `applicableNow` | Tarifa que pagaría un vehículo que sale **ahora**: `STANDARD`, `NIGHT` o `HOLIDAY` |
+| `upcomingHolidays` | Festivos desde hoy, en orden |
+
+---
+
+## `charge` en `EntryResponse`: resumen del cobro (RF-28, RF-29)
+
+Viene en la respuesta de `POST /entries/exit` y en el historial (`GET /entries`). Es `null` mientras el vehículo
+está dentro, y en los ingresos cerrados antes del Sprint 4.
+
+```json
+"charge": {
+  "rateType": "STANDARD",
+  "hourlyRate": 3000,
+  "billedHours": 3,
+  "minimumApplied": false,
+  "amount": 9000
+}
+```
+
+| Campo | Significado |
+|---|---|
+| `rateType` | Tarifa aplicada: `STANDARD`, `NIGHT` o `HOLIDAY` |
+| `hourlyRate` | Valor de cada hora o fracción |
+| `billedHours` | Horas cobradas |
+| `minimumApplied` | `true` si se cobró la tarifa mínima en vez de `hourlyRate × billedHours` |
+| `amount` | **Total a pagar** |
+
+Para el resumen en pantalla se usan además `plate`, `space.code`, `entryTime`, `exitTime` y `durationMinutes` del
+mismo `EntryResponse`.
+
+---
+
+## `POST /payments`: registrar el pago (RF-30)
+
+**Request**
+
+```json
+{ "entryId": 15, "method": "CASH" }
+```
+
+- `entryId`: el `id` que devolvió `POST /entries/exit`.
+- `method`: `CASH` (efectivo), `CARD` (tarjeta) o `TRANSFER` (transferencia, Nequi, Daviplata...).
+
+**201 Created**
+
+```json
+{
+  "id": 7,
+  "entryId": 15,
+  "plate": "ABC123",
+  "amount": 9000,
+  "method": "CASH",
+  "paidAt": "2026-12-09T15:07:00Z",
+  "registeredBy": { "id": 4, "name": "Operator" }
+}
+```
+
+**Errores**
+
+| Código | `message` | `fieldErrors` | Cuándo |
+|---|---|---|---|
+| 400 | `Error de validación en los datos enviados` | `entryId`: `El ingreso es obligatorio` | Falta `entryId` |
+| 400 | `Error de validación en los datos enviados` | `method`: `El método de pago es obligatorio` | Falta `method` |
+| 400 | `El cuerpo de la petición no es válido` | — | `method` desconocido o JSON mal formado |
+| 404 | `El ingreso no existe` | — | `entryId` desconocido |
+| 409 | `El vehículo ABC123 aún no registra su salida; registra la salida antes del pago` | — | El vehículo sigue dentro |
+| 409 | `El cobro de este ingreso ya fue pagado` | — | Ya tiene un pago (también si dos pagos llegan a la vez) |
+| 409 | `Este ingreso se cerró antes de que existieran las tarifas: no tiene cobro calculado` | — | Ingreso cerrado antes del Sprint 4 |
+
+Cada pago queda en la auditoría (`PAYMENT_REGISTERED`).
+
+---
+
+## Tipos TypeScript sugeridos
+
+```ts
+export type RateType = 'STANDARD' | 'NIGHT' | 'HOLIDAY';
+export type PaymentMethod = 'CASH' | 'CARD' | 'TRANSFER';
+
+export interface TariffResponse {
+  rates: { vehicleType: VehicleType; standard: number; night: number; holiday: number }[];
+  nightStart: string;           // "HH:mm"
+  nightEnd: string;
+  minimumCharge: number;
+  timeZone: string;
+  applicableNow: RateType;
+  upcomingHolidays: { date: string; name: string }[];   // date: "YYYY-MM-DD"
+}
+
+export interface ChargeSummary {
+  rateType: RateType;
+  hourlyRate: number;
+  billedHours: number;
+  minimumApplied: boolean;
+  amount: number;
+}
+
+export interface RegisterPaymentRequest {
+  entryId: number;
+  method: PaymentMethod;
+}
+
+export interface PaymentResponse {
+  id: number;
+  entryId: number;
+  plate: string;
+  amount: number;
+  method: PaymentMethod;
+  paidAt: string;               // ISO-8601 UTC
+  registeredBy: { id: number; name: string };
+}
+```

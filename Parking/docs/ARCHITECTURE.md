@@ -83,6 +83,7 @@ limitadas y verificadas por ArchUnit:
 | Cuentas (RF-43..45) | `CreateUserUseCase`, `UpdateUserUseCase`, `ChangeUserStatusUseCase`, `FindUsersUseCase` | `UserService` | `UserRepositoryPort`, `PasswordHasherPort` | `UserPersistenceAdapter`, `BCryptPasswordHasher`, `UserController` |
 | Espacios (RF-16..22) | `FindSpacesUseCase`, `ChangeSpaceStatusUseCase`, `SpaceAllocationUseCase`, `SynchronizeEntryBarrierUseCase` | `SpaceService` | `SpaceRepositoryPort`, `OccupancyNotifierPort`, `EntryBarrierPort` | `SpacePersistenceAdapter`, `SseOccupancyNotifierAdapter`, `SimulatedEntryBarrierAdapter`, `SpaceController`, `EntryBarrierInitializer` |
 | Ingresos y salidas (Sprint 3: RF-01..11) | `RecognizePlateUseCase`, `RegisterEntryUseCase`, `RegisterExitUseCase`, `FindEntriesUseCase` | `EntryService` (usa `SpaceAllocationUseCase`) | `PlateRecognitionPort`, `VehicleEntryRepositoryPort` | `PlateRecognizerAdapter`, `VehicleEntryPersistenceAdapter`, `EntryController` |
+| Tarifas y cobro (Sprint 4: RF-25..30) | `FindTariffUseCase`, `RegisterPaymentUseCase` (y `RegisterExitUseCase`, que calcula el cobro) | `TariffService`, `PaymentService`, `EntryService` | `TariffRepositoryPort`, `PaymentRepositoryPort` | `TariffPersistenceAdapter`, `PaymentPersistenceAdapter`, `TariffController`, `PaymentController` |
 | Copias de seguridad (RF-54, RF-55) | `DatabaseBackupUseCase` | `BackupService` | `DatabaseBackupPort` | `PgDumpBackupAdapter`, `BackupController` |
 | Auditoría | `RecordAuditEventUseCase`, `FindAuditLogUseCase` | `AuditService` (lo usan todos los servicios que cambian datos) | `AuditLogRepositoryPort`, `CurrentActorPort` | `AuditLogPersistenceAdapter`, `SecurityContextCurrentActorAdapter`, `AuditLogController` |
 
@@ -102,6 +103,24 @@ limitadas y verificadas por ArchUnit:
 - **Cambiar de motor OCR:** escribir otro adaptador de `PlateRecognitionPort` (por ejemplo un microservicio Python
   con PaddleOCR) y retirar `@Component` de `PlateRecognizerAdapter` o elegir uno con `@Profile`.
 
+### Tarifas y cobro (Sprint 4)
+
+Contrato para el frontend: [API-COBROS.md](API-COBROS.md). Migración V7.
+
+- **`Tariff`** (dominio, sin JPA) reúne las tarifas (`Rate`), la configuración (`TariffSettings`: horario nocturno,
+  mínima y zona horaria) y los festivos (`Holiday`). `TariffPersistenceAdapter` la arma desde las tablas `rates`,
+  `tariff_settings` (una sola fila) y `holidays`.
+- **Reglas acordadas:** hora o fracción; la tarifa se elige por la hora de salida en la zona de la tarifa
+  (festivo, si no nocturna, si no normal) y se aplica a toda la estadía; si el total es menor que la mínima, se
+  cobra la mínima. Todo está en `Tariff.charge` y se prueba en `TariffTest`.
+- **El cobro se calcula en la salida** (`VehicleEntry.close(exitTime, tariff)`) y se guarda en el ingreso
+  (`Charge`, embebido en `vehicle_entries`). Si las tarifas cambian después, los cobros ya calculados no cambian.
+- **Pago:** `Payment` toma el monto del cobro: el operario no lo escribe. Un pago por ingreso, validado en
+  `PaymentService` y con `UNIQUE (entry_id)` para dos pagos simultáneos.
+- **La plaza se libera en la salida**, no en el pago. Liberarla al pagar es RF-34 (Sprint 5).
+- Montos en pesos enteros (`BIGINT`). Configurar tarifas (RF-35..39) queda para el Sprint 5; por ahora se cambian
+  en la base de datos.
+
 ### Auditoría
 
 Tabla `audit_log` (migración V6): quién hizo qué, sobre qué registro y cuándo. Se consulta con `GET /audit-log`
@@ -114,6 +133,7 @@ Tabla `audit_log` (migración V6): quién hizo qué, sobre qué registro y cuán
 | `USER_CREATED`, `USER_UPDATED`, `USER_STATUS_CHANGED` | `USER` | el administrador |
 | `SPACE_STATUS_CHANGED` (solo cambios manuales) | `PARKING_SPACE` | usuario autenticado |
 | `VEHICLE_ENTRY_REGISTERED`, `VEHICLE_EXIT_REGISTERED` | `VEHICLE_ENTRY` | el operario |
+| `PAYMENT_REGISTERED` | `PAYMENT` | el operario |
 | `BACKUP_CREATED`, `BACKUP_DOWNLOADED`, `BACKUP_RESTORED` | `BACKUP` (nombre del archivo) | el administrador |
 
 - **Cómo se registra:** cada servicio llama a `RecordAuditEventUseCase.record(...)` después de un cambio exitoso,
@@ -179,9 +199,9 @@ La carpeta `src/test` replica los paquetes de `src/main`.
 | Tipo | Clases | Velocidad |
 |---|---|---|
 | Arquitectura | `HexagonalArchitectureTest` (9 reglas de dependencias) | ms |
-| Dominio | `domain/entity/*Test` (incluye `LicensePlateTest`: normalización, formatos y corrección del OCR) | ms |
+| Dominio | `domain/entity/*Test` (incluye `LicensePlateTest`: normalización, formatos y corrección del OCR; `TariffTest`: reglas del cobro) | ms |
 | Casos de uso | `application/usecase/UserServiceTest`, `AuthServiceTest` (adaptadores en memoria, sin Spring; incluyen lo que se audita) | ms |
-| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
+| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `SprintFourAcceptanceTest` (RF-25..30, reloj simulado con `@MockitoBean Clock`), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
 | Migraciones | `infrastructure/adapter/out/persistence/UsersSchemaMigrationTest`, `VehicleEntriesSchemaMigrationTest` | s |
 
 > En Windows, si `mvn clean` no logra borrar `target/` (la extensión Java de VS Code bloquea archivos),

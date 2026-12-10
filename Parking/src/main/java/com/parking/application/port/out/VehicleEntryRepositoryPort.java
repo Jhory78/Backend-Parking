@@ -15,6 +15,8 @@ public interface VehicleEntryRepositoryPort {
      */
     VehicleEntry save(VehicleEntry entry);
 
+    Optional<VehicleEntry> findById(Long id);
+
     Optional<VehicleEntry> findActiveByPlate(String plate);
 
     boolean existsActiveByPlate(String plate);

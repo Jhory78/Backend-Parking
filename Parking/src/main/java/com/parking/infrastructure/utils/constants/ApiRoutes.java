@@ -29,6 +29,10 @@ public final class ApiRoutes {
     public static final String BACKUP_BY_NAME = "/{fileName}";
     public static final String BACKUP_RESTORE = "/{fileName}/restore";
 
+    public static final String RATES = "/rates";
+
+    public static final String PAYMENTS = "/payments";
+
     public static final String AUDIT_LOG = "/audit-log";
 
     private ApiRoutes() {

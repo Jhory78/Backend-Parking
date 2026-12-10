@@ -8,6 +8,7 @@ import com.parking.application.port.in.RegisterEntryUseCase;
 import com.parking.application.port.in.RegisterExitUseCase;
 import com.parking.application.port.in.SpaceAllocationUseCase;
 import com.parking.application.port.out.PlateRecognitionPort;
+import com.parking.application.port.out.TariffRepositoryPort;
 import com.parking.application.port.out.UserRepositoryPort;
 import com.parking.application.port.out.VehicleEntryRepositoryPort;
 import com.parking.domain.entity.AuditAction;
@@ -62,6 +63,7 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
     private final VehicleEntryRepositoryPort entryRepository;
     private final UserRepositoryPort userRepository;
     private final SpaceAllocationUseCase spaceAllocation;
+    private final TariffRepositoryPort tariffRepository;
     private final RecordAuditEventUseCase auditLog;
     private final Clock clock;
 
@@ -113,7 +115,7 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
                 .orElseThrow(() -> new ActiveEntryNotFoundException(plate.value()));
 
         EntryStatus oldStatus = entry.getStatus();
-        entry.close(now());
+        entry.close(now(), tariffRepository.load());
         VehicleEntry closedEntry = entryRepository.save(entry);
         spaceAllocation.vacate(entry.getSpace().getId());
 
@@ -122,7 +124,8 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
                 .before(AuditEvent.values("plate", closedEntry.getPlate(), "space", closedEntry.getSpace().getCode(),
                         "status", oldStatus))
                 .after(AuditEvent.values("plate", closedEntry.getPlate(), "space", closedEntry.getSpace().getCode(),
-                        "status", closedEntry.getStatus(), "durationMinutes", closedEntry.durationMinutes())));
+                        "status", closedEntry.getStatus(), "durationMinutes", closedEntry.durationMinutes(),
+                        "rateType", closedEntry.getCharge().rateType(), "amountDue", closedEntry.getCharge().amount())));
         return closedEntry;
     }
 

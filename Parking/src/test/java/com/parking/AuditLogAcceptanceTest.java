@@ -68,6 +68,7 @@ class AuditLogAcceptanceTest {
 
     @BeforeEach
     void reset() throws Exception {
+        jdbc.update("DELETE FROM payments");
         jdbc.update("DELETE FROM vehicle_entries");
         jdbc.update("UPDATE parking_spaces SET status = 'AVAILABLE', current_plate = NULL, occupied_since = NULL");
         synchronizeEntryBarrier.synchronizeEntryBarrier();

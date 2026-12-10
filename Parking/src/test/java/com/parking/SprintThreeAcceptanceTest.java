@@ -96,6 +96,7 @@ class SprintThreeAcceptanceTest {
 
     @BeforeEach
     void resetParkingLot() throws Exception {
+        jdbc.update("DELETE FROM payments");
         jdbc.update("DELETE FROM vehicle_entries");
         jdbc.update("UPDATE parking_spaces SET status = 'AVAILABLE', current_plate = NULL, occupied_since = NULL");
         spaceService.synchronizeEntryBarrier();

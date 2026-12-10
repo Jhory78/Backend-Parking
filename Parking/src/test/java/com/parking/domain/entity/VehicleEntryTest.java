@@ -35,22 +35,31 @@ class VehicleEntryTest {
     }
 
     @Test
-    void closingSetsTheExitTimeAndDuration() {
+    void closingSetsTheExitTimeDurationAndCharge() {
         VehicleEntry entry = VehicleEntry.register(PLATE, VehicleType.CAR, carSpace, ENTRY_TIME, operator);
 
-        entry.close(ENTRY_TIME.plusSeconds(95 * 60 + 59));
+        // 10:30 to 12:05:59 in Bogotá: 2 hours at the standard car rate
+        entry.close(ENTRY_TIME.plusSeconds(95 * 60 + 59), Tariffs.initial());
 
         assertThat(entry.getStatus()).isEqualTo(EntryStatus.CLOSED);
         assertThat(entry.getExitTime()).isEqualTo(Instant.parse("2026-10-14T17:05:59Z"));
         assertThat(entry.durationMinutes()).isEqualTo(95L);
+        assertThat(entry.getCharge()).isEqualTo(new Charge(RateType.STANDARD, 3000L, 2, false, 6000L));
+    }
+
+    @Test
+    void activeEntryHasNoCharge() {
+        VehicleEntry entry = VehicleEntry.register(PLATE, VehicleType.CAR, carSpace, ENTRY_TIME, operator);
+
+        assertThat(entry.getCharge()).isNull();
     }
 
     @Test
     void cannotBeClosedTwice() {
         VehicleEntry entry = VehicleEntry.register(PLATE, VehicleType.CAR, carSpace, ENTRY_TIME, operator);
-        entry.close(ENTRY_TIME.plusSeconds(60));
+        entry.close(ENTRY_TIME.plusSeconds(60), Tariffs.initial());
 
-        assertThatThrownBy(() -> entry.close(ENTRY_TIME.plusSeconds(120)))
+        assertThatThrownBy(() -> entry.close(ENTRY_TIME.plusSeconds(120), Tariffs.initial()))
                 .isInstanceOf(IllegalStateException.class);
     }
 
@@ -58,7 +67,7 @@ class VehicleEntryTest {
     void exitCannotBeBeforeTheEntry() {
         VehicleEntry entry = VehicleEntry.register(PLATE, VehicleType.CAR, carSpace, ENTRY_TIME, operator);
 
-        assertThatThrownBy(() -> entry.close(ENTRY_TIME.minusSeconds(1)))
+        assertThatThrownBy(() -> entry.close(ENTRY_TIME.minusSeconds(1), Tariffs.initial()))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
