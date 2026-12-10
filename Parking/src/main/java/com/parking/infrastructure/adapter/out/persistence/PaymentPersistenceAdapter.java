@@ -7,6 +7,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
+import java.util.List;
+
 @Repository
 @RequiredArgsConstructor
 public class PaymentPersistenceAdapter implements PaymentRepositoryPort {
@@ -29,5 +32,10 @@ public class PaymentPersistenceAdapter implements PaymentRepositoryPort {
     @Override
     public boolean existsByEntryId(Long entryId) {
         return springDataRepository.existsByEntryId(entryId);
+    }
+
+    @Override
+    public List<Payment> findByEntryIds(Collection<Long> entryIds) {
+        return entryIds.isEmpty() ? List.of() : springDataRepository.findByEntryIdIn(entryIds);
     }
 }

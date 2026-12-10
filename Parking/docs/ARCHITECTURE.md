@@ -117,6 +117,9 @@ Contrato para el frontend: [API-COBROS.md](API-COBROS.md). Migración V7.
   (`Charge`, embebido en `vehicle_entries`). Si las tarifas cambian después, los cobros ya calculados no cambian.
 - **Pago:** `Payment` toma el monto del cobro: el operario no lo escribe. Un pago por ingreso, validado en
   `PaymentService` y con `UNIQUE (entry_id)` para dos pagos simultáneos.
+- **Estado de pago en `EntryResponse`** (`PaymentStatus.of`): `NO_CHARGE` sin cobro, `PENDING` o `PAID`. Solo el
+  historial consulta pagos, los de toda la página en una consulta (`EntryHistoryPage.withPayments`); un ingreso
+  activo, recién registrado o recién cerrado no puede estar pagado, así que no consulta nada.
 - **La plaza se libera en la salida**, no en el pago. Liberarla al pagar es RF-34 (Sprint 5).
 - Montos en pesos enteros (`BIGINT`). Configurar tarifas (RF-35..39) queda para el Sprint 5; por ahora se cambian
   en la base de datos.

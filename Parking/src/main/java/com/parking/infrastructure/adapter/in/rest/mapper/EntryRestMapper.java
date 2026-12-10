@@ -4,6 +4,8 @@ import com.parking.application.port.in.RegisterEntryCommand;
 import com.parking.domain.entity.Charge;
 import com.parking.domain.entity.EntryHistoryPage;
 import com.parking.domain.entity.ParkingSpace;
+import com.parking.domain.entity.Payment;
+import com.parking.domain.entity.PaymentStatus;
 import com.parking.domain.entity.PlateRecognition;
 import com.parking.domain.entity.User;
 import com.parking.domain.entity.VehicleEntry;
@@ -27,9 +29,19 @@ public class EntryRestMapper {
         return new RegisterEntryCommand(request.plate(), request.vehicleType(), operatorId);
     }
 
+    /**
+     * For an entry that cannot have been paid: one just registered, just closed, or still inside.
+     * Its payment status follows from its charge alone.
+     */
     public EntryResponse toResponse(VehicleEntry entry) {
+        return toResponse(entry, null);
+    }
+
+    /**
+     * @param payment the payment of {@code entry}, or null when it was not paid.
+     */
+    public EntryResponse toResponse(VehicleEntry entry, Payment payment) {
         ParkingSpace space = entry.getSpace();
-        User operator = entry.getRegisteredBy();
         return new EntryResponse(
                 entry.getId(),
                 entry.getPlate(),
@@ -39,8 +51,10 @@ public class EntryRestMapper {
                 entry.getExitTime(),
                 entry.durationMinutes(),
                 entry.getStatus(),
-                operator == null ? null : new EntryResponse.Operator(operator.getId(), operator.getName()),
-                toSummary(entry.getCharge()));
+                toOperator(entry.getRegisteredBy()),
+                toSummary(entry.getCharge()),
+                PaymentStatus.of(entry, payment),
+                toSummary(payment));
     }
 
     private static EntryResponse.ChargeSummary toSummary(Charge charge) {
@@ -51,12 +65,27 @@ public class EntryRestMapper {
                 charge.minimumApplied(), charge.amount());
     }
 
+    private static EntryResponse.PaymentSummary toSummary(Payment payment) {
+        if (payment == null) {
+            return null;
+        }
+        return new EntryResponse.PaymentSummary(payment.getId(), payment.getMethod(), payment.getPaidAt(),
+                toOperator(payment.getRegisteredBy()));
+    }
+
+    private static EntryResponse.Operator toOperator(User operator) {
+        return operator == null ? null : new EntryResponse.Operator(operator.getId(), operator.getName());
+    }
+
     public List<EntryResponse> toResponses(List<VehicleEntry> entries) {
         return entries.stream().map(this::toResponse).toList();
     }
 
     public EntryHistoryResponse toResponse(EntryHistoryPage history) {
-        return new EntryHistoryResponse(toResponses(history.entries()), history.page(), history.size(),
+        List<EntryResponse> content = history.entries().stream()
+                .map(entry -> toResponse(entry, history.paymentOf(entry)))
+                .toList();
+        return new EntryHistoryResponse(content, history.page(), history.size(),
                 history.totalElements(), history.totalPages());
     }
 

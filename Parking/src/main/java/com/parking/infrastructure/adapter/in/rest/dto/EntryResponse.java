@@ -1,6 +1,8 @@
 package com.parking.infrastructure.adapter.in.rest.dto;
 
 import com.parking.domain.entity.EntryStatus;
+import com.parking.domain.entity.PaymentMethod;
+import com.parking.domain.entity.PaymentStatus;
 import com.parking.domain.entity.RateType;
 import com.parking.domain.entity.VehicleType;
 
@@ -12,6 +14,8 @@ import java.time.Instant;
  * @param registeredBy    null in the entries stored before this was recorded.
  * @param charge          RF-29: summary of what to pay. Null while the vehicle is inside, and in the
  *                        entries closed before rates existed.
+ * @param paymentStatus   RF-30: NO_CHARGE when {@code charge} is null, otherwise PENDING or PAID.
+ * @param payment         null unless {@code paymentStatus} is PAID.
  */
 public record EntryResponse(
         Long id,
@@ -23,7 +27,9 @@ public record EntryResponse(
         Long durationMinutes,
         EntryStatus status,
         Operator registeredBy,
-        ChargeSummary charge
+        ChargeSummary charge,
+        PaymentStatus paymentStatus,
+        PaymentSummary payment
 ) {
 
     public record AssignedSpace(Long id, String code) {
@@ -40,5 +46,9 @@ public record EntryResponse(
      */
     public record ChargeSummary(RateType rateType, long hourlyRate, int billedHours, boolean minimumApplied,
                                 long amount) {
+    }
+
+    /** The amount paid is always {@code charge.amount}. */
+    public record PaymentSummary(Long id, PaymentMethod method, Instant paidAt, Operator registeredBy) {
     }
 }

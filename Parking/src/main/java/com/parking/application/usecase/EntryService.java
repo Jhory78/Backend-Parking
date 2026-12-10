@@ -7,6 +7,7 @@ import com.parking.application.port.in.RegisterEntryCommand;
 import com.parking.application.port.in.RegisterEntryUseCase;
 import com.parking.application.port.in.RegisterExitUseCase;
 import com.parking.application.port.in.SpaceAllocationUseCase;
+import com.parking.application.port.out.PaymentRepositoryPort;
 import com.parking.application.port.out.PlateRecognitionPort;
 import com.parking.application.port.out.TariffRepositoryPort;
 import com.parking.application.port.out.UserRepositoryPort;
@@ -64,6 +65,7 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
     private final UserRepositoryPort userRepository;
     private final SpaceAllocationUseCase spaceAllocation;
     private final TariffRepositoryPort tariffRepository;
+    private final PaymentRepositoryPort paymentRepository;
     private final RecordAuditEventUseCase auditLog;
     private final Clock clock;
 
@@ -148,8 +150,17 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
         }
 
         String plate = LicensePlate.normalize(query.plate());
-        return entryRepository.findHistory(new EntryHistoryQuery(
+        EntryHistoryPage history = entryRepository.findHistory(new EntryHistoryQuery(
                 plate.isEmpty() ? null : plate, query.from(), query.to(), query.page(), query.size()));
+
+        // Only entries with a charge can have a payment; one query for the whole page
+        List<Long> chargedEntryIds = history.entries().stream()
+                .filter(entry -> entry.getCharge() != null)
+                .map(VehicleEntry::getId)
+                .toList();
+        return chargedEntryIds.isEmpty()
+                ? history
+                : history.withPayments(paymentRepository.findByEntryIds(chargedEntryIds));
     }
 
     /** RF-01: JPEG or PNG, checked by content (the declared content type can lie). */

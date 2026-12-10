@@ -2,8 +2,17 @@ package com.parking.infrastructure.adapter.out.persistence;
 
 import com.parking.domain.entity.Payment;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.util.Collection;
+import java.util.List;
 
 interface SpringDataPaymentRepository extends JpaRepository<Payment, Long> {
 
     boolean existsByEntryId(Long entryId);
+
+    /** The operator comes in the same query: the history shows who registered each payment. */
+    @Query("SELECT p FROM Payment p JOIN FETCH p.registeredBy WHERE p.entry.id IN :entryIds")
+    List<Payment> findByEntryIdIn(@Param("entryIds") Collection<Long> entryIds);
 }

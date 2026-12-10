@@ -95,6 +95,38 @@ mismo `EntryResponse`.
 
 ---
 
+## `paymentStatus` y `payment` en `EntryResponse`: estado del pago (RF-30)
+
+Vienen en todas las respuestas con `EntryResponse`. Sirven para saber qué ingresos faltan por cobrar y retomar el
+pago desde el historial.
+
+| `paymentStatus` | Cuándo | `payment` |
+|---|---|---|
+| `NO_CHARGE` | No hay nada que cobrar: `charge` es `null` (vehículo dentro o salida anterior al Sprint 4) | `null` |
+| `PENDING` | Hay cobro y aún no se pagó: se puede llamar a `POST /payments` | `null` |
+| `PAID` | Ya se pagó | el pago |
+
+Lo que devuelve cada endpoint:
+
+- **`POST /entries` y `GET /entries/active`:** siempre `NO_CHARGE`.
+- **`POST /entries/exit`:** siempre `PENDING`, porque el pago es posterior.
+- **`GET /entries` (historial):** el estado real de cada ingreso.
+
+```json
+"charge": { "rateType": "STANDARD", "hourlyRate": 3000, "billedHours": 3, "minimumApplied": false, "amount": 9000 },
+"paymentStatus": "PAID",
+"payment": {
+  "id": 7,
+  "method": "CASH",
+  "paidAt": "2026-12-09T15:07:00Z",
+  "registeredBy": { "id": 4, "name": "Operator" }
+}
+```
+
+El monto pagado es siempre `charge.amount`, así que `payment` no lo repite.
+
+---
+
 ## `POST /payments`: registrar el pago (RF-30)
 
 **Request**
@@ -141,6 +173,15 @@ Cada pago queda en la auditoría (`PAYMENT_REGISTERED`).
 ```ts
 export type RateType = 'STANDARD' | 'NIGHT' | 'HOLIDAY';
 export type PaymentMethod = 'CASH' | 'CARD' | 'TRANSFER';
+export type PaymentStatus = 'NO_CHARGE' | 'PENDING' | 'PAID';
+
+/** `payment` en EntryResponse: el monto es `charge.amount`. */
+export interface EntryPayment {
+  id: number;
+  method: PaymentMethod;
+  paidAt: string;               // ISO-8601 UTC
+  registeredBy: { id: number; name: string };
+}
 
 export interface TariffResponse {
   rates: { vehicleType: VehicleType; standard: number; night: number; holiday: number }[];

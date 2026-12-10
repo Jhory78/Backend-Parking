@@ -381,4 +381,78 @@ class SprintFourAcceptanceTest {
                     .andExpect(status().isUnauthorized());
         }
     }
+
+    // ── RF-30: estado de pago en EntryResponse ──────────────────────
+
+    @Nested
+    class RF30_PaymentStatus {
+
+        @Test
+        void vehiclesInsideHaveNothingToPay() throws Exception {
+            enter("ABC123");
+
+            mvc.perform(get("/entries/active").header("Authorization", operator))
+                    .andExpect(jsonPath("$[0].paymentStatus").value("NO_CHARGE"))
+                    .andExpect(jsonPath("$[0].payment").value(nullValue()));
+            mvc.perform(get("/entries?plate=ABC123").header("Authorization", operator))
+                    .andExpect(jsonPath("$.content[0].paymentStatus").value("NO_CHARGE"));
+        }
+
+        @Test
+        void theExitLeavesTheChargePending() throws Exception {
+            at("2026-12-09T08:00:00");
+            enter("ABC123");
+            at("2026-12-09T10:05:00");
+
+            exit("ABC123")
+                    .andExpect(jsonPath("$.paymentStatus").value("PENDING"))
+                    .andExpect(jsonPath("$.payment").value(nullValue()));
+            mvc.perform(get("/entries?plate=ABC123").header("Authorization", operator))
+                    .andExpect(jsonPath("$.content[0].paymentStatus").value("PENDING"))
+                    .andExpect(jsonPath("$.content[0].payment").value(nullValue()));
+        }
+
+        @Test
+        void historyShowsHowWhenAndByWhomTheChargeWasPaid() throws Exception {
+            Integer entryId = parkedCarThatLeft();
+            at("2026-12-09T10:07:00");
+            Integer paymentId = JsonPath.read(pay(entryId, "CARD").andReturn().getResponse().getContentAsString(),
+                    "$.id");
+
+            mvc.perform(get("/entries?plate=ABC123").header("Authorization", operator))
+                    .andExpect(jsonPath("$.content[0].paymentStatus").value("PAID"))
+                    .andExpect(jsonPath("$.content[0].payment.id").value(paymentId))
+                    .andExpect(jsonPath("$.content[0].payment.method").value("CARD"))
+                    .andExpect(jsonPath("$.content[0].payment.paidAt").value("2026-12-09T15:07:00Z"))
+                    .andExpect(jsonPath("$.content[0].payment.registeredBy.name").value("Operator"));
+        }
+
+        @Test
+        void eachEntryOfThePageGetsItsOwnStatus() throws Exception {
+            at("2026-12-09T08:00:00");
+            Integer paidId = enter("ABC123");
+            Integer pendingId = enter("XYZ789");
+            enter("DEF456");
+            at("2026-12-09T09:00:00");
+            exit("ABC123").andExpect(status().isOk());
+            exit("XYZ789").andExpect(status().isOk());
+            pay(paidId, "CASH").andExpect(status().isCreated());
+
+            mvc.perform(get("/entries").header("Authorization", operator))
+                    .andExpect(jsonPath("$.content[?(@.id == %d)].paymentStatus".formatted(paidId)).value("PAID"))
+                    .andExpect(jsonPath("$.content[?(@.id == %d)].paymentStatus".formatted(pendingId))
+                            .value("PENDING"))
+                    .andExpect(jsonPath("$.content[?(@.plate == 'DEF456')].paymentStatus").value("NO_CHARGE"));
+        }
+
+        @Test
+        void entriesClosedBeforeRatesExistedHaveNoCharge() throws Exception {
+            Integer entryId = parkedCarThatLeft();
+            jdbc.update("UPDATE vehicle_entries SET rate_type = NULL, hourly_rate = NULL, billed_hours = NULL,"
+                    + " minimum_applied = NULL, amount_due = NULL WHERE id = ?", entryId);
+
+            mvc.perform(get("/entries?plate=ABC123").header("Authorization", operator))
+                    .andExpect(jsonPath("$.content[0].paymentStatus").value("NO_CHARGE"));
+        }
+    }
 }

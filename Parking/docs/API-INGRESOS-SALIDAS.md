@@ -164,12 +164,14 @@ nunca reciben la misma plaza.
   "exitTime": "2026-10-14T17:05:00Z",
   "durationMinutes": 95,
   "status": "CLOSED",
-  "charge": { "rateType": "STANDARD", "hourlyRate": 3000, "billedHours": 2, "minimumApplied": false, "amount": 6000 }
+  "charge": { "rateType": "STANDARD", "hourlyRate": 3000, "billedHours": 2, "minimumApplied": false, "amount": 6000 },
+  "paymentStatus": "PENDING",
+  "payment": null
 }
 ```
 
-`durationMinutes` son minutos completos (95 minutos y 59 segundos son `95`). `charge` es el resumen del cobro
-(Sprint 4): ver [API-COBROS.md](API-COBROS.md).
+`durationMinutes` son minutos completos (95 minutos y 59 segundos son `95`). `charge`, `paymentStatus` y
+`payment` son el cobro y su pago (Sprint 4): ver [API-COBROS.md](API-COBROS.md).
 
 **Errores**
 
@@ -274,7 +276,10 @@ export interface EntryResponse {
   durationMinutes: number | null;
   status: EntryStatus;
   registeredBy: { id: number; name: string } | null;
-  charge: ChargeSummary | null;  // Sprint 4: ver API-COBROS.md
+  // Sprint 4: ver API-COBROS.md
+  charge: ChargeSummary | null;
+  paymentStatus: PaymentStatus;
+  payment: EntryPayment | null;
 }
 
 // Campos nuevos en SpaceResponse
