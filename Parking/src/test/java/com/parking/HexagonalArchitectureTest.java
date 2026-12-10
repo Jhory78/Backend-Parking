@@ -5,6 +5,9 @@ import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchRule;
 
+import static com.tngtech.archunit.base.DescribedPredicate.not;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.Architectures.layeredArchitecture;
@@ -46,6 +49,16 @@ class HexagonalArchitectureTest {
                     "jakarta.servlet..",
                     "io.jsonwebtoken..")
             .as("application does not know HTTP, Spring Security or JWT");
+
+    /** Documented concession: @Service and @Transactional. Nothing else from Spring (no Boot, no events). */
+    @ArchTest
+    static final ArchRule applicationUsesSpringOnlyForBeansAndTransactions = noClasses()
+            .that().resideInAPackage(APPLICATION)
+            .should().dependOnClassesThat(resideInAPackage("org.springframework..")
+                    .and(not(resideInAnyPackage(
+                            "org.springframework.stereotype..",
+                            "org.springframework.transaction.."))))
+            .as("application uses Spring only for @Service and @Transactional");
 
     @ArchTest
     static final ArchRule inputPortsAreInterfaces = classes()

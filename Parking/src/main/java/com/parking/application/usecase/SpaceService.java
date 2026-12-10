@@ -3,6 +3,7 @@ package com.parking.application.usecase;
 import com.parking.application.port.in.ChangeSpaceStatusUseCase;
 import com.parking.application.port.in.FindSpacesUseCase;
 import com.parking.application.port.in.SpaceAllocationUseCase;
+import com.parking.application.port.in.SynchronizeEntryBarrierUseCase;
 import com.parking.application.port.out.EntryBarrierPort;
 import com.parking.application.port.out.OccupancyNotifierPort;
 import com.parking.application.port.out.SpaceRepositoryPort;
@@ -17,8 +18,6 @@ import com.parking.domain.entity.VehicleType;
 import com.parking.domain.exception.NoSpaceAvailableException;
 import com.parking.domain.exception.SpaceNotFoundException;
 import lombok.RequiredArgsConstructor;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,7 +35,8 @@ import java.util.Map;
 @Service
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
-public class SpaceService implements FindSpacesUseCase, ChangeSpaceStatusUseCase, SpaceAllocationUseCase {
+public class SpaceService implements FindSpacesUseCase, ChangeSpaceStatusUseCase, SpaceAllocationUseCase,
+        SynchronizeEntryBarrierUseCase {
 
     private final SpaceRepositoryPort spaceRepository;
     private final OccupancyNotifierPort occupancyNotifier;
@@ -91,8 +91,8 @@ public class SpaceService implements FindSpacesUseCase, ChangeSpaceStatusUseCase
         return saveAndPublish(space);
     }
 
-    /** Leaves the barrier consistent with the stored occupancy when the application starts. */
-    @EventListener(ApplicationReadyEvent.class)
+    /** Called on startup by {@code infrastructure.config.EntryBarrierInitializer}. */
+    @Override
     public void synchronizeEntryBarrier() {
         updateEntryBarrier(OccupancyReport.of(spaceRepository.findAll()));
     }

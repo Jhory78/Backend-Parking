@@ -50,7 +50,7 @@ Ejemplo, `PATCH /spaces/{id}/status`:
 | Capa | Puede usar | No puede usar |
 |---|---|---|
 | `domain` | Java, JPA, Lombok | `application`, `infrastructure`, Spring |
-| `application` | `domain` | `infrastructure`, HTTP, Spring Security, JWT |
+| `application` | `domain`, Lombok, Spring solo para `@Service` y `@Transactional` | `infrastructure`, HTTP, Spring Security, JWT, resto de Spring (Spring Boot, eventos...) |
 | `infrastructure` | todo | — |
 
 Además:
@@ -61,8 +61,19 @@ Además:
 **Estas reglas se verifican automáticamente** en `HexagonalArchitectureTest` (ArchUnit): si alguien las rompe,
 el build falla.
 
-Concesión práctica: las entidades de `domain/entity` llevan anotaciones JPA, para no duplicar cada entidad
-con su versión de persistencia más un mapper.
+### Concesiones prácticas
+
+Un hexagonal purista deja `domain` y `application` en Java puro. Aquí se aceptan dos excepciones, ambas
+limitadas y verificadas por ArchUnit:
+
+1. **Anotaciones JPA en `domain/entity`** (`User`, `ParkingSpace`, `VehicleEntry`): evita duplicar cada entidad
+   con su versión de persistencia más un mapper. Consecuencia: los objetos que reciben los mappers REST son los
+   mismos que guarda JPA.
+2. **`@Service` y `@Transactional` en `application/usecase`**: evita declarar cada caso de uso como `@Bean` en
+   `infrastructure/config` y gestionar las transacciones a mano. No afecta a los tests unitarios: `UserServiceTest`
+   crea el servicio con `new` y adaptadores en memoria. Ninguna otra parte de Spring entra en `application`; lo
+   que depende del ciclo de vida de la aplicación (arranque, eventos) vive en `infrastructure/config` y llama al
+   caso de uso por su puerto de entrada. Ejemplo: `EntryBarrierInitializer` → `SynchronizeEntryBarrierUseCase`.
 
 ## Inventario por funcionalidad
 
@@ -70,7 +81,7 @@ con su versión de persistencia más un mapper.
 |---|---|---|---|---|
 | Login (RF-40..42) | `LoginUseCase` | `AuthService` | `CredentialsAuthenticatorPort`, `AccessTokenIssuerPort` | `SpringSecurityCredentialsAuthenticator`, `JwtTokenService`, `AuthController` |
 | Cuentas (RF-43..45) | `CreateUserUseCase`, `UpdateUserUseCase`, `ChangeUserStatusUseCase`, `FindUsersUseCase` | `UserService` | `UserRepositoryPort`, `PasswordHasherPort` | `UserPersistenceAdapter`, `BCryptPasswordHasher`, `UserController` |
-| Espacios (RF-16..22) | `FindSpacesUseCase`, `ChangeSpaceStatusUseCase`, `SpaceAllocationUseCase` | `SpaceService` | `SpaceRepositoryPort`, `OccupancyNotifierPort`, `EntryBarrierPort` | `SpacePersistenceAdapter`, `SseOccupancyNotifierAdapter`, `SimulatedEntryBarrierAdapter`, `SpaceController` |
+| Espacios (RF-16..22) | `FindSpacesUseCase`, `ChangeSpaceStatusUseCase`, `SpaceAllocationUseCase`, `SynchronizeEntryBarrierUseCase` | `SpaceService` | `SpaceRepositoryPort`, `OccupancyNotifierPort`, `EntryBarrierPort` | `SpacePersistenceAdapter`, `SseOccupancyNotifierAdapter`, `SimulatedEntryBarrierAdapter`, `SpaceController`, `EntryBarrierInitializer` |
 | Ingresos y salidas (Sprint 3: RF-01..11) | `RecognizePlateUseCase`, `RegisterEntryUseCase`, `RegisterExitUseCase`, `FindEntriesUseCase` | `EntryService` (usa `SpaceAllocationUseCase`) | `PlateRecognitionPort`, `VehicleEntryRepositoryPort` | `PlateRecognizerAdapter`, `VehicleEntryPersistenceAdapter`, `EntryController` |
 
 ### Ingresos y salidas (Sprint 3)
@@ -135,7 +146,7 @@ La carpeta `src/test` replica los paquetes de `src/main`.
 
 | Tipo | Clases | Velocidad |
 |---|---|---|
-| Arquitectura | `HexagonalArchitectureTest` (8 reglas de dependencias) | ms |
+| Arquitectura | `HexagonalArchitectureTest` (9 reglas de dependencias) | ms |
 | Dominio | `domain/entity/*Test` (incluye `LicensePlateTest`: normalización, formatos y corrección del OCR) | ms |
 | Casos de uso | `application/usecase/UserServiceTest`, `AuthServiceTest` (adaptadores en memoria, sin Spring) | ms |
 | Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia): API real con MockMvc | s |
