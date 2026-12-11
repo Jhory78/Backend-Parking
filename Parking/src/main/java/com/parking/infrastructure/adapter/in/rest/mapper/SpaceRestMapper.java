@@ -25,7 +25,7 @@ public class SpaceRestMapper {
 
     public SpaceResponse toResponse(ParkingSpace space) {
         return new SpaceResponse(space.getId(), space.getCode(), space.getVehicleType(), space.getStatus(),
-                space.getCurrentPlate(), space.getOccupiedSince());
+                space.getCurrentPlate(), space.getOccupiedSince(), space.isAwaitingPayment());
     }
 
     public List<SpaceResponse> toResponses(List<ParkingSpace> spaces) {

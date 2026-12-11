@@ -12,7 +12,8 @@ errores) son las de [API-INGRESOS-SALIDAS.md](API-INGRESOS-SALIDAS.md).
 POST /entries/exit ──► muestra charge (resumen, RF-29) ──► el usuario paga ──► POST /payments (RF-30)
 ```
 
-1. `POST /entries/exit` cierra el ingreso, **calcula el cobro** y libera la plaza. La respuesta trae `charge`.
+1. `POST /entries/exit` cierra el ingreso y **calcula el cobro**. La respuesta trae `charge`. Desde el Sprint 5 la
+   plaza sigue ocupada hasta el pago (RF-34): ver [API-PAGOS.md](API-PAGOS.md).
 2. El operario muestra el resumen y cobra.
 3. `POST /payments` registra el pago con el `id` del ingreso y el método. **El monto no se envía**: es el calculado
    en la salida.
@@ -162,9 +163,10 @@ El monto pagado es siempre `charge.amount`, así que `payment` no lo repite.
 | 404 | `El ingreso no existe` | — | `entryId` desconocido |
 | 409 | `El vehículo ABC123 aún no registra su salida; registra la salida antes del pago` | — | El vehículo sigue dentro |
 | 409 | `El cobro de este ingreso ya fue pagado` | — | Ya tiene un pago (también si dos pagos llegan a la vez) |
-| 409 | `Este ingreso se cerró antes de que existieran las tarifas: no tiene cobro calculado` | — | Ingreso cerrado antes del Sprint 4 |
+| 409 | `Este ingreso no tiene cobro: fue cancelado o se cerró antes de que existieran las tarifas` | — | Ingreso cancelado, o cerrado antes del Sprint 4 |
 
-Cada pago queda en la auditoría (`PAYMENT_REGISTERED`).
+Cada pago queda en la auditoría (`PAYMENT_REGISTERED`) y libera la plaza (RF-34, Sprint 5). Desde el Sprint 5 la
+respuesta trae además `voided`, `voidedAt`, `voidedBy` y `voidReason`: ver [API-PAGOS.md](API-PAGOS.md).
 
 ---
 

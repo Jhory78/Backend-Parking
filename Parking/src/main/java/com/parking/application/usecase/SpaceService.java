@@ -18,6 +18,7 @@ import com.parking.domain.entity.OccupancyState;
 import com.parking.domain.entity.OccupancyUpdate;
 import com.parking.domain.entity.ParkingSpace;
 import com.parking.domain.entity.SpaceStatus;
+import com.parking.domain.entity.VehicleEntry;
 import com.parking.domain.entity.VehicleType;
 import com.parking.domain.exception.NoSpaceAvailableException;
 import com.parking.domain.exception.SpaceNotFoundException;
@@ -69,17 +70,22 @@ public class SpaceService implements FindSpacesUseCase, ChangeSpaceStatusUseCase
     /**
      * Also reacts to the new occupancy: real-time update and entry barrier at full capacity.
      * Only these manual changes are audited here; entries and exits are audited as such.
+     * <p>
+     * A vehicle that left without paying keeps its space (RF-34); the operator can free it by hand.
      */
     @Override
     @Transactional
     public ParkingSpace changeStatus(Long spaceId, SpaceStatus newStatus) {
         ParkingSpace space = spaceRepository.findById(spaceId).orElseThrow(SpaceNotFoundException::new);
         SpaceStatus oldStatus = space.getStatus();
+        String oldPlate = space.getCurrentPlate();
         space.changeStatus(newStatus);
 
         ParkingSpace savedSpace = saveAndPublish(space);
         auditLog.record(AuditEvent.of(AuditAction.SPACE_STATUS_CHANGED, AuditEntityType.PARKING_SPACE, spaceId)
-                .before(AuditEvent.values("code", savedSpace.getCode(), "status", oldStatus))
+                .before(oldPlate == null
+                        ? AuditEvent.values("code", savedSpace.getCode(), "status", oldStatus)
+                        : AuditEvent.values("code", savedSpace.getCode(), "status", oldStatus, "plate", oldPlate))
                 .after(AuditEvent.values("code", savedSpace.getCode(), "status", savedSpace.getStatus())));
         return savedSpace;
     }
@@ -99,10 +105,24 @@ public class SpaceService implements FindSpacesUseCase, ChangeSpaceStatusUseCase
 
     @Override
     @Transactional
-    public ParkingSpace vacate(Long spaceId) {
-        ParkingSpace space = spaceRepository.findById(spaceId).orElseThrow(SpaceNotFoundException::new);
+    public void awaitPayment(VehicleEntry entry) {
+        ParkingSpace space = spaceRepository.findById(entry.getSpace().getId()).orElseThrow(SpaceNotFoundException::new);
+        if (space.isHeldBy(entry)) {
+            space.awaitPayment();
+            saveAndPublish(space);
+        }
+    }
+
+    @Override
+    @Transactional
+    public boolean releaseHeldBy(VehicleEntry entry) {
+        ParkingSpace space = spaceRepository.findById(entry.getSpace().getId()).orElseThrow(SpaceNotFoundException::new);
+        if (!space.isHeldBy(entry)) {
+            return false;
+        }
         space.vacate();
-        return saveAndPublish(space);
+        saveAndPublish(space);
+        return true;
     }
 
     /** Called on startup by {@code infrastructure.config.EntryBarrierInitializer}. */

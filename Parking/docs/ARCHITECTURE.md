@@ -115,14 +115,38 @@ Contrato para el frontend: [API-COBROS.md](API-COBROS.md). Migración V7.
   cobra la mínima. Todo está en `Tariff.charge` y se prueba en `TariffTest`.
 - **El cobro se calcula en la salida** (`VehicleEntry.close(exitTime, tariff)`) y se guarda en el ingreso
   (`Charge`, embebido en `vehicle_entries`). Si las tarifas cambian después, los cobros ya calculados no cambian.
-- **Pago:** `Payment` toma el monto del cobro: el operario no lo escribe. Un pago por ingreso, validado en
-  `PaymentService` y con `UNIQUE (entry_id)` para dos pagos simultáneos.
+- **Pago:** `Payment` toma el monto del cobro: el operario no lo escribe. Un pago válido por ingreso, validado en
+  `PaymentService` y con `UNIQUE (active_entry_id)` para dos pagos simultáneos (ver Sprint 5).
 - **Estado de pago en `EntryResponse`** (`PaymentStatus.of`): `NO_CHARGE` sin cobro, `PENDING` o `PAID`. Solo el
   historial consulta pagos, los de toda la página en una consulta (`EntryHistoryPage.withPayments`); un ingreso
   activo, recién registrado o recién cerrado no puede estar pagado, así que no consulta nada.
-- **La plaza se libera en la salida**, no en el pago. Liberarla al pagar es RF-34 (Sprint 5).
 - Montos en pesos enteros (`BIGINT`). Configurar tarifas (RF-35..39) queda para el Sprint 5; por ahora se cambian
   en la base de datos.
+
+### Pagos: comprobante, anulación y liberación de la plaza (Sprint 5)
+
+Contrato para el frontend: [API-PAGOS.md](API-PAGOS.md). Migraciones V8 (SQL) y V9 (Java).
+
+- **La plaza se libera al pagar (RF-34):** la salida marca la plaza `awaitingPayment`
+  (`SpaceAllocationUseCase.awaitPayment`, publicado por SSE); `PaymentService` llama a
+  `SpaceAllocationUseCase.releaseHeldBy(entry)`, que la libera solo si sigue ocupada por esa estadía
+  (`ParkingSpace.isHeldBy`: misma placa y misma hora de ingreso). Así, pagar tarde o volver a pagar tras una
+  anulación nunca libera la plaza de otro vehículo. Si el vehículo se fue sin pagar, `ParkingSpace.release`
+  permite liberar a mano una plaza `awaitingPayment`.
+- **Anulación (RF-32, RF-33):** `Payment.voidBy` marca el pago (`voided_at`, `voided_by_id`, `void_reason`) y no lo
+  borra. "Un pago válido por ingreso" se garantiza con `active_entry_id` (igual a `entry_id` mientras es válido y
+  `NULL` al anularse, con `UNIQUE`: el mismo truco que `active_plate`). El historial y `PaymentStatus` solo miran
+  pagos válidos. La auditoría guarda el pago anulado y el motivo (`PAYMENT_VOIDED`).
+- **V9 es una migración Java** (`V9__DropPaymentsEntryIdUniqueConstraint`, un bean que Spring Boot entrega a Flyway):
+  quita el `UNIQUE` de `entry_id`, cuyo nombre lo genera la base de datos, buscándolo en `information_schema`.
+  Vuelve a crear la clave foránea porque en H2 compartía el índice único. Si se ejecuta Flyway fuera de Spring
+  (CLI), hay que incluir esta clase.
+- **Comprobante (RF-31):** `GET /payments/{id}/receipt` lo arma `BillingRestMapper.toReceipt` desde el pago y su
+  ingreso; el número es `RC-` y el id con seis dígitos.
+- **Cancelar un ingreso:** `EntryStatus.CANCELLED`, sin cobro, libera la plaza de inmediato. Los operarios tienen
+  `CancelEntryUseCase.OPERATOR_CANCELLATION_WINDOW` (15 minutos); los administradores, sin límite. Se audita con
+  el motivo (`VEHICLE_ENTRY_CANCELLED`). Reemplaza "registrar la salida y volver a ingresar" para corregir una
+  placa mal leída, que con el RF-34 dejaría la plaza ocupada.
 
 ### Auditoría
 
@@ -204,7 +228,7 @@ La carpeta `src/test` replica los paquetes de `src/main`.
 | Arquitectura | `HexagonalArchitectureTest` (9 reglas de dependencias) | ms |
 | Dominio | `domain/entity/*Test` (incluye `LicensePlateTest`: normalización, formatos y corrección del OCR; `TariffTest`: reglas del cobro) | ms |
 | Casos de uso | `application/usecase/UserServiceTest`, `AuthServiceTest` (adaptadores en memoria, sin Spring; incluyen lo que se audita) | ms |
-| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `SprintFourAcceptanceTest` (RF-25..30, reloj simulado con `@MockitoBean Clock`), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
+| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `SprintFourAcceptanceTest` (RF-25..30, reloj simulado con `@MockitoBean Clock`), `SprintFiveAcceptanceTest` (RF-31..34 y cancelación de ingresos), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
 | Migraciones | `infrastructure/adapter/out/persistence/UsersSchemaMigrationTest`, `VehicleEntriesSchemaMigrationTest` | s |
 
 > En Windows, si `mvn clean` no logra borrar `target/` (la extensión Java de VS Code bloquea archivos),

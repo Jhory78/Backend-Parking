@@ -1,5 +1,7 @@
 package com.parking.application.usecase;
 
+import com.parking.application.port.in.CancelEntryCommand;
+import com.parking.application.port.in.CancelEntryUseCase;
 import com.parking.application.port.in.FindEntriesUseCase;
 import com.parking.application.port.in.RecognizePlateUseCase;
 import com.parking.application.port.in.RecordAuditEventUseCase;
@@ -23,10 +25,13 @@ import com.parking.domain.entity.LicensePlate;
 import com.parking.domain.entity.ParkingSpace;
 import com.parking.domain.entity.PlateReading;
 import com.parking.domain.entity.PlateRecognition;
+import com.parking.domain.entity.Role;
 import com.parking.domain.entity.User;
 import com.parking.domain.entity.VehicleEntry;
 import com.parking.domain.entity.VehicleType;
 import com.parking.domain.exception.ActiveEntryNotFoundException;
+import com.parking.domain.exception.EntryCancellationExpiredException;
+import com.parking.domain.exception.EntryNotFoundException;
 import com.parking.domain.exception.FieldValidationException;
 import com.parking.domain.exception.PlateNotRecognizedException;
 import com.parking.domain.exception.UserNotFoundException;
@@ -36,6 +41,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -45,17 +51,20 @@ import java.util.Optional;
  * Vehicle entries and exits by plate (RF-01..11).
  * <p>
  * The OCR only proposes the plate; the entry is registered when the operator
- * confirms it. Spaces are taken and freed through {@link SpaceAllocationUseCase}.
+ * confirms it. Spaces are taken and freed through {@link SpaceAllocationUseCase}: the exit keeps the
+ * space until the charge is paid (RF-34), and a cancelled entry frees it at once.
  */
 @Service
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase, RegisterExitUseCase,
-        FindEntriesUseCase {
+        CancelEntryUseCase, FindEntriesUseCase {
 
     static final String IMAGE_FIELD = "image";
     static final int MAX_IMAGE_BYTES = 5 * 1024 * 1024;
     static final int MAX_HISTORY_PAGE_SIZE = 100;
+    static final int MIN_REASON_LENGTH = 5;
+    static final int MAX_REASON_LENGTH = 255;
 
     private static final byte[] JPEG_SIGNATURE = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF};
     private static final byte[] PNG_SIGNATURE = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
@@ -119,7 +128,8 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
         EntryStatus oldStatus = entry.getStatus();
         entry.close(now(), tariffRepository.load());
         VehicleEntry closedEntry = entryRepository.save(entry);
-        spaceAllocation.vacate(entry.getSpace().getId());
+        // RF-34: the space is freed when the charge is paid
+        spaceAllocation.awaitPayment(closedEntry);
 
         auditLog.record(AuditEvent.of(AuditAction.VEHICLE_EXIT_REGISTERED, AuditEntityType.VEHICLE_ENTRY,
                         closedEntry.getId())
@@ -129,6 +139,38 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
                         "status", closedEntry.getStatus(), "durationMinutes", closedEntry.durationMinutes(),
                         "rateType", closedEntry.getCharge().rateType(), "amountDue", closedEntry.getCharge().amount())));
         return closedEntry;
+    }
+
+    @Override
+    @Transactional
+    public VehicleEntry cancelEntry(CancelEntryCommand command) {
+        String reason = command.reason() == null ? "" : command.reason().strip();
+        if (reason.length() < MIN_REASON_LENGTH || reason.length() > MAX_REASON_LENGTH) {
+            throw new FieldValidationException("reason", "El motivo debe tener entre %d y %d caracteres"
+                    .formatted(MIN_REASON_LENGTH, MAX_REASON_LENGTH));
+        }
+        VehicleEntry entry = entryRepository.findById(command.entryId()).orElseThrow(EntryNotFoundException::new);
+        User operator = userRepository.findById(command.operatorId()).orElseThrow(UserNotFoundException::new);
+        Instant cancelledAt = now();
+        if (entry.isActive() && operator.getRole() != Role.ADMIN
+                && Duration.between(entry.getEntryTime(), cancelledAt).compareTo(OPERATOR_CANCELLATION_WINDOW) > 0) {
+            throw new EntryCancellationExpiredException(OPERATOR_CANCELLATION_WINDOW.toMinutes());
+        }
+
+        EntryStatus oldStatus = entry.getStatus();
+        entry.cancel(cancelledAt);
+        VehicleEntry cancelledEntry = entryRepository.save(entry);
+        boolean spaceReleased = spaceAllocation.releaseHeldBy(cancelledEntry);
+
+        auditLog.record(AuditEvent.of(AuditAction.VEHICLE_ENTRY_CANCELLED, AuditEntityType.VEHICLE_ENTRY,
+                        cancelledEntry.getId())
+                .before(AuditEvent.values("plate", cancelledEntry.getPlate(),
+                        "space", cancelledEntry.getSpace().getCode(), "status", oldStatus))
+                .after(AuditEvent.values("plate", cancelledEntry.getPlate(),
+                        "space", cancelledEntry.getSpace().getCode(), "status", cancelledEntry.getStatus(),
+                        "spaceReleased", spaceReleased, "reason", reason))
+                .by(AuditActor.of(operator)));
+        return cancelledEntry;
     }
 
     @Override
@@ -160,7 +202,7 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
                 .toList();
         return chargedEntryIds.isEmpty()
                 ? history
-                : history.withPayments(paymentRepository.findByEntryIds(chargedEntryIds));
+                : history.withPayments(paymentRepository.findValidByEntryIds(chargedEntryIds));
     }
 
     /** RF-01: JPEG or PNG, checked by content (the declared content type can lie). */

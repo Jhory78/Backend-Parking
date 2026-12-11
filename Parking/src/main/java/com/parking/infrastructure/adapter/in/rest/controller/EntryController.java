@@ -1,5 +1,7 @@
 package com.parking.infrastructure.adapter.in.rest.controller;
 
+import com.parking.application.port.in.CancelEntryCommand;
+import com.parking.application.port.in.CancelEntryUseCase;
 import com.parking.application.port.in.FindEntriesUseCase;
 import com.parking.application.port.in.RecognizePlateUseCase;
 import com.parking.application.port.in.RegisterEntryUseCase;
@@ -8,6 +10,7 @@ import com.parking.domain.entity.EntryHistoryQuery;
 import com.parking.infrastructure.adapter.in.rest.dto.EntryHistoryResponse;
 import com.parking.infrastructure.adapter.in.rest.dto.EntryResponse;
 import com.parking.infrastructure.adapter.in.rest.dto.PlateRecognitionResponse;
+import com.parking.infrastructure.adapter.in.rest.dto.ReasonRequest;
 import com.parking.infrastructure.adapter.in.rest.dto.RegisterEntryRequest;
 import com.parking.infrastructure.adapter.in.rest.dto.RegisterExitRequest;
 import com.parking.infrastructure.adapter.in.rest.mapper.EntryRestMapper;
@@ -18,6 +21,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -42,6 +46,7 @@ public class EntryController {
     private final RecognizePlateUseCase recognizePlateUseCase;
     private final RegisterEntryUseCase registerEntryUseCase;
     private final RegisterExitUseCase registerExitUseCase;
+    private final CancelEntryUseCase cancelEntryUseCase;
     private final FindEntriesUseCase findEntriesUseCase;
     private final EntryRestMapper mapper;
 
@@ -59,10 +64,21 @@ public class EntryController {
         return mapper.toResponse(registerEntryUseCase.registerEntry(mapper.toCommand(request, currentUserId)));
     }
 
-    /** Closes the active entry of the plate and frees its space. */
+    /** Closes the active entry of the plate and calculates its charge; the space is freed when it is paid (RF-34). */
     @PostMapping(ApiRoutes.ENTRIES_EXIT)
     public EntryResponse registerExit(@Valid @RequestBody RegisterExitRequest request) {
         return mapper.toResponse(registerExitUseCase.registerExit(request.plate()));
+    }
+
+    /**
+     * Cancels an entry registered by mistake (e.g. a misread plate): no charge, and the space is freed at once.
+     * Operators can do it in the first {@link CancelEntryUseCase#OPERATOR_CANCELLATION_WINDOW}; administrators always.
+     */
+    @PostMapping(ApiRoutes.ENTRY_CANCEL)
+    public EntryResponse cancelEntry(@PathVariable Long entryId, @Valid @RequestBody ReasonRequest request,
+                                     @AuthenticationPrincipal(expression = "id") Long currentUserId) {
+        return mapper.toResponse(cancelEntryUseCase.cancelEntry(
+                new CancelEntryCommand(entryId, request.reason(), currentUserId)));
     }
 
     /** RF-10: vehicles inside, most recent entry first. */

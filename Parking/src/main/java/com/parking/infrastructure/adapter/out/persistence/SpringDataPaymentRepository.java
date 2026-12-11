@@ -10,9 +10,9 @@ import java.util.List;
 
 interface SpringDataPaymentRepository extends JpaRepository<Payment, Long> {
 
-    boolean existsByEntryId(Long entryId);
+    boolean existsByEntryIdAndVoidedAtIsNull(Long entryId);
 
     /** The operator comes in the same query: the history shows who registered each payment. */
-    @Query("SELECT p FROM Payment p JOIN FETCH p.registeredBy WHERE p.entry.id IN :entryIds")
-    List<Payment> findByEntryIdIn(@Param("entryIds") Collection<Long> entryIds);
+    @Query("SELECT p FROM Payment p JOIN FETCH p.registeredBy WHERE p.entry.id IN :entryIds AND p.voidedAt IS NULL")
+    List<Payment> findValidByEntryIdIn(@Param("entryIds") Collection<Long> entryIds);
 }

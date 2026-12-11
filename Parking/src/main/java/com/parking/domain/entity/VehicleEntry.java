@@ -1,5 +1,6 @@
 package com.parking.domain.entity;
 
+import com.parking.domain.exception.EntryNotActiveException;
 import jakarta.persistence.Column;
 import jakarta.persistence.Embedded;
 import jakarta.persistence.Entity;
@@ -99,6 +100,20 @@ public class VehicleEntry {
         this.charge = tariff.charge(vehicleType, entryTime, exitTime);
         this.exitTime = exitTime;
         this.status = EntryStatus.CLOSED;
+        this.activePlate = null;
+    }
+
+    /**
+     * The entry was a mistake (e.g. a plate misread by the OCR): it ends without a charge.
+     *
+     * @throws EntryNotActiveException when the vehicle already left or the entry was already cancelled.
+     */
+    public void cancel(Instant cancelledAt) {
+        if (!isActive()) {
+            throw new EntryNotActiveException(plate);
+        }
+        this.exitTime = cancelledAt.isBefore(entryTime) ? entryTime : cancelledAt;
+        this.status = EntryStatus.CANCELLED;
         this.activePlate = null;
     }
 

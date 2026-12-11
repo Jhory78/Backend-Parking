@@ -66,7 +66,7 @@ class SprintFourAcceptanceTest {
         at("2026-12-09T10:00:00");
         jdbc.update("DELETE FROM payments");
         jdbc.update("DELETE FROM vehicle_entries");
-        jdbc.update("UPDATE parking_spaces SET status = 'AVAILABLE', current_plate = NULL, occupied_since = NULL");
+        jdbc.update("UPDATE parking_spaces SET status = 'AVAILABLE', current_plate = NULL, occupied_since = NULL, awaiting_payment = FALSE");
         synchronizeEntryBarrier.synchronizeEntryBarrier();
 
         admin = bearer("admin@parking.com", "Admin123*");
@@ -370,7 +370,8 @@ class SprintFourAcceptanceTest {
                             .header("Authorization", admin))
                     .andExpect(jsonPath("$.content[0].actorEmail").value(operatorEmail))
                     .andExpect(jsonPath("$.content[0].newValue").value(
-                            "entryId=%d; plate=ABC123; amount=9000; method=TRANSFER".formatted(entryId)));
+                            "entryId=%d; plate=ABC123; amount=9000; method=TRANSFER; space=C-01; spaceReleased=true"
+                                    .formatted(entryId)));
         }
 
         @Test

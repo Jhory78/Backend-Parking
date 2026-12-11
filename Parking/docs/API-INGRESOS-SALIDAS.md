@@ -34,7 +34,8 @@ Salida:   (foto opcional) ──► POST /entries/exit
 
 1. `POST /entries/recognize` lee la placa de la foto. **No registra nada.**
 2. El operario confirma o corrige la placa, y `POST /entries` registra el ingreso y **asigna la plaza automáticamente**.
-3. Para la salida, `POST /entries/exit` cierra el ingreso y libera la plaza.
+3. Para la salida, `POST /entries/exit` cierra el ingreso. Desde el Sprint 5 la plaza se libera al pagar (RF-34) y un
+   ingreso registrado por error se cancela con `POST /entries/{id}/cancel`: ver [API-PAGOS.md](API-PAGOS.md).
 
 Cada ingreso o salida emite el evento SSE `occupancy` en `GET /spaces/stream`, el mismo de Sprint 2. No hay un
 stream nuevo: el mapa y la alerta de ocupación se actualizan solos.
@@ -231,6 +232,8 @@ Aplica en `GET /spaces`, en `PATCH /spaces/{id}/status` y en `changedSpace` del 
 | Código | `message` | Cuándo |
 |---|---|---|
 | 409 | `La plaza tiene un vehículo registrado; registra su salida` | Se intenta liberar (`AVAILABLE`) una plaza con un ingreso activo. Hay que usar `POST /entries/exit` |
+
+Desde el Sprint 5 sí se puede liberar a mano la plaza de un vehículo que ya salió sin pagar (RF-34).
 
 Marcar `OCCUPIED` a mano sigue permitido (por ejemplo, un vehículo que entró sin registrarse); en ese caso
 `currentPlate` y `occupiedSince` quedan en `null`.

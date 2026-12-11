@@ -60,7 +60,7 @@ class SprintTwoAcceptanceTest {
     void resetParkingLot() throws Exception {
         jdbc.update("DELETE FROM payments");
         jdbc.update("DELETE FROM vehicle_entries");
-        jdbc.update("UPDATE parking_spaces SET status = 'AVAILABLE', current_plate = NULL, occupied_since = NULL");
+        jdbc.update("UPDATE parking_spaces SET status = 'AVAILABLE', current_plate = NULL, occupied_since = NULL, awaiting_payment = FALSE");
         spaceService.synchronizeEntryBarrier();
         adminBearer = bearer("admin@parking.com", "Admin123*");
     }
@@ -170,7 +170,7 @@ class SprintTwoAcceptanceTest {
 
             String content = streamContent(stream);
             String changedSpace = "{\"id\":%d,\"code\":\"C-02\",\"vehicleType\":\"CAR\",\"status\":\"%s\","
-                    + "\"currentPlate\":null,\"occupiedSince\":null}";
+                    + "\"currentPlate\":null,\"occupiedSince\":null,\"awaitingPayment\":false}";
             assertThat(content)
                     .contains(changedSpace.formatted(spaceId("C-02"), "OCCUPIED"))
                     .contains(changedSpace.formatted(spaceId("C-02"), "AVAILABLE"));

@@ -98,7 +98,7 @@ class SprintThreeAcceptanceTest {
     void resetParkingLot() throws Exception {
         jdbc.update("DELETE FROM payments");
         jdbc.update("DELETE FROM vehicle_entries");
-        jdbc.update("UPDATE parking_spaces SET status = 'AVAILABLE', current_plate = NULL, occupied_since = NULL");
+        jdbc.update("UPDATE parking_spaces SET status = 'AVAILABLE', current_plate = NULL, occupied_since = NULL, awaiting_payment = FALSE");
         spaceService.synchronizeEntryBarrier();
         adminBearer = bearer("admin@parking.com", "Admin123*");
     }
@@ -822,7 +822,7 @@ class SprintThreeAcceptanceTest {
     class VehicleExit {
 
         @Test
-        void exitClosesTheEntryAndFreesTheSpace() throws Exception {
+        void exitClosesTheEntryButTheSpaceStaysTakenUntilThePayment() throws Exception {
             enter("ABC123");
 
             registerExit("abc 123")
@@ -833,34 +833,12 @@ class SprintThreeAcceptanceTest {
                     .andExpect(jsonPath("$.exitTime").value(matchesPattern(ISO_UTC_SECONDS)))
                     .andExpect(jsonPath("$.durationMinutes").value(0));
 
+            // RF-34 (Sprint 5): the space is freed by the payment; see SprintFiveAcceptanceTest
             mvc.perform(get("/spaces").param("vehicleType", "CAR").header("Authorization", adminBearer))
-                    .andExpect(jsonPath("$[0].status").value("AVAILABLE"))
-                    .andExpect(jsonPath("$[0].currentPlate").value(nullValue()))
-                    .andExpect(jsonPath("$[0].occupiedSince").value(nullValue()));
+                    .andExpect(jsonPath("$[0].status").value("OCCUPIED"))
+                    .andExpect(jsonPath("$[0].currentPlate").value("ABC123"));
             mvc.perform(get("/entries/active").header("Authorization", adminBearer))
                     .andExpect(jsonPath("$", hasSize(0)));
-        }
-
-        @Test
-        void exitIsPushedInRealTime() throws Exception {
-            enter("ABC123");
-            MvcResult stream = openStream();
-
-            registerExit("ABC123").andExpect(status().isOk());
-
-            assertThat(streamContent(stream))
-                    .contains("\"code\":\"C-01\",\"vehicleType\":\"CAR\",\"status\":\"AVAILABLE\",\"currentPlate\":null");
-        }
-
-        @Test
-        void exitUnblocksTheBarrier() throws Exception {
-            occupyAllExcept("C-20");
-            enter("ABC123");
-            getOccupancy().andExpect(jsonPath("$.entryBlocked").value(true));
-
-            registerExit("ABC123").andExpect(status().isOk());
-
-            getOccupancy().andExpect(jsonPath("$.entryBlocked").value(false));
         }
 
         @Test

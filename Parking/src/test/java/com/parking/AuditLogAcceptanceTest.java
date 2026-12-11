@@ -70,7 +70,7 @@ class AuditLogAcceptanceTest {
     void reset() throws Exception {
         jdbc.update("DELETE FROM payments");
         jdbc.update("DELETE FROM vehicle_entries");
-        jdbc.update("UPDATE parking_spaces SET status = 'AVAILABLE', current_plate = NULL, occupied_since = NULL");
+        jdbc.update("UPDATE parking_spaces SET status = 'AVAILABLE', current_plate = NULL, occupied_since = NULL, awaiting_payment = FALSE");
         synchronizeEntryBarrier.synchronizeEntryBarrier();
         jdbc.update("DELETE FROM audit_log");
         admin = bearer(ADMIN_EMAIL, "Admin123*");

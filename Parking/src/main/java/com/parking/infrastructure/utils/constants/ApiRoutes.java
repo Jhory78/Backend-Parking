@@ -24,6 +24,7 @@ public final class ApiRoutes {
     public static final String ENTRIES_RECOGNIZE = "/recognize";
     public static final String ENTRIES_EXIT = "/exit";
     public static final String ENTRIES_ACTIVE = "/active";
+    public static final String ENTRY_CANCEL = "/{entryId}/cancel";
 
     public static final String BACKUPS = "/backups";
     public static final String BACKUP_BY_NAME = "/{fileName}";
@@ -32,6 +33,9 @@ public final class ApiRoutes {
     public static final String RATES = "/rates";
 
     public static final String PAYMENTS = "/payments";
+    public static final String PAYMENT_BY_ID = "/{paymentId}";
+    public static final String PAYMENT_RECEIPT = "/{paymentId}/receipt";
+    public static final String PAYMENT_VOID = "/{paymentId}/void";
 
     public static final String AUDIT_LOG = "/audit-log";
 

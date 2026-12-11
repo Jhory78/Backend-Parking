@@ -8,6 +8,8 @@ configuración de despliegue:
 - [Parking/README.md](Parking/README.md): puesta en marcha, variables de entorno, endpoints y tests.
 - [Parking/docs/ARCHITECTURE.md](Parking/docs/ARCHITECTURE.md): arquitectura hexagonal y reglas entre capas.
 - [Parking/docs/API-INGRESOS-SALIDAS.md](Parking/docs/API-INGRESOS-SALIDAS.md): API de ingresos y salidas de vehículos.
+- [Parking/docs/API-COBROS.md](Parking/docs/API-COBROS.md): API de tarifas, cobro y pago.
+- [Parking/docs/API-PAGOS.md](Parking/docs/API-PAGOS.md): API de comprobantes, anulación de pagos y cancelación de ingresos.
 
 ## Inicio rápido
 
