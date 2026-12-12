@@ -41,7 +41,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Acceptance tests for the Sprint 5 payment stories (RF-31 to RF-34), cancelling a mistaken entry and
- * configuring the tariff (RF-35 to RF-39).
+ * configuring the tariff (RF-35 to RF-39), the history filters (RF-46) and the status of a vehicle (RF-47).
  * <p>
  * Same set-up as {@link SprintFourAcceptanceTest}: mocked clock and the rates of the V7 migration.
  * A car that stays from 08:00 to 10:05 pays 3 hours at 3 000 = 9 000.
@@ -711,6 +711,157 @@ class SprintFiveAcceptanceTest {
             putRates("minimum-charge", "{\"minimumCharge\": -5}", admin)
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.fieldErrors.minimumCharge").value("La tarifa mínima no puede ser negativa"));
+        }
+    }
+
+    // ── RF-46 ───────────────────────────────────────────────────────
+
+    @Nested
+    class RF46_HistoryFilters {
+
+        private ResultActions historyWith(String... params) throws Exception {
+            var request = get("/entries").header("Authorization", operator);
+            for (int i = 0; i < params.length; i += 2) {
+                request.param(params[i], params[i + 1]);
+            }
+            return mvc.perform(request).andExpect(status().isOk());
+        }
+
+        @Test
+        void filtersByVehicleType() throws Exception {
+            enter("ABC123");
+            enter("XYZ12A");
+
+            historyWith("vehicleType", "MOTORCYCLE")
+                    .andExpect(jsonPath("$.totalElements").value(1))
+                    .andExpect(jsonPath("$.content[0].plate").value("XYZ12A"))
+                    .andExpect(jsonPath("$.content[0].vehicleType").value("MOTORCYCLE"));
+            historyWith("vehicleType", "CAR")
+                    .andExpect(jsonPath("$.content[*].plate", contains("ABC123")));
+        }
+
+        @Test
+        void filtersByStatus() throws Exception {
+            parkedCarThatLeft();
+            enter("DEF456");
+
+            historyWith("status", "ACTIVE").andExpect(jsonPath("$.content[*].plate", contains("DEF456")));
+            historyWith("status", "CLOSED").andExpect(jsonPath("$.content[*].plate", contains("ABC123")));
+            historyWith("status", "CANCELLED").andExpect(jsonPath("$.content", empty()));
+        }
+
+        @Test
+        void filtersAddUpWithPlateAndDates() throws Exception {
+            at("2026-12-09T08:00:00");
+            enter("ABC123");
+            enter("XYZ12A");
+            at("2026-12-09T09:30:00");
+            enter("ABD456");
+
+            // 09:00 in Bogotá is 14:00 UTC
+            historyWith("plate", "AB", "vehicleType", "CAR", "from", "2026-12-09T14:00:00Z")
+                    .andExpect(jsonPath("$.content[*].plate", contains("ABD456")));
+            historyWith("plate", "AB", "vehicleType", "MOTORCYCLE")
+                    .andExpect(jsonPath("$.content", empty()));
+        }
+
+        @Test
+        void unknownValuesAreRejected() throws Exception {
+            mvc.perform(get("/entries").param("vehicleType", "TRUCK").header("Authorization", operator))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value("Valor inválido para el parámetro 'vehicleType'"));
+            mvc.perform(get("/entries").param("status", "LOST").header("Authorization", operator))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value("Valor inválido para el parámetro 'status'"));
+        }
+    }
+
+    // ── RF-47 ───────────────────────────────────────────────────────
+
+    @Nested
+    class RF47_VehicleStatus {
+
+        private ResultActions vehicleStatus(String plate) throws Exception {
+            return mvc.perform(get("/entries/vehicle-status/{plate}", plate).header("Authorization", operator));
+        }
+
+        @Test
+        void aVehicleInsideShowsItsSpaceEntryTimeAndWhatItWouldPayNow() throws Exception {
+            at("2026-12-09T08:00:00");
+            enter("ABC123");
+            at("2026-12-09T10:05:00");
+
+            vehicleStatus("abc-123")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.plate").value("ABC123"))
+                    .andExpect(jsonPath("$.state").value("INSIDE"))
+                    .andExpect(jsonPath("$.entry.space.code").value("C-01"))
+                    .andExpect(jsonPath("$.entry.entryTime").value("2026-12-09T13:00:00Z"))
+                    .andExpect(jsonPath("$.checkedAt").value("2026-12-09T15:05:00Z"))
+                    .andExpect(jsonPath("$.minutesInside").value(125))
+                    .andExpect(jsonPath("$.estimatedCharge.billedHours").value(3))
+                    .andExpect(jsonPath("$.estimatedCharge.amount").value(9000));
+        }
+
+        @Test
+        void aVehicleThatLeftWithoutPayingStillHoldsItsSpace() throws Exception {
+            parkedCarThatLeft();
+
+            vehicleStatus("ABC123")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.state").value("AWAITING_PAYMENT"))
+                    .andExpect(jsonPath("$.entry.space.code").value("C-01"))
+                    .andExpect(jsonPath("$.entry.paymentStatus").value("PENDING"))
+                    .andExpect(jsonPath("$.entry.charge.amount").value(9000))
+                    .andExpect(jsonPath("$.minutesInside").value(nullValue()))
+                    .andExpect(jsonPath("$.estimatedCharge").value(nullValue()));
+        }
+
+        @Test
+        void aVehicleThatPaidHasLeft() throws Exception {
+            Integer entryId = parkedCarThatLeft();
+            pay(entryId, "CASH").andExpect(status().isCreated());
+
+            vehicleStatus("ABC123")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.state").value("LEFT"))
+                    .andExpect(jsonPath("$.entry.exitTime").value("2026-12-09T15:05:00Z"))
+                    .andExpect(jsonPath("$.entry.payment.method").value("CASH"));
+        }
+
+        @Test
+        void theLatestEntryIsShown() throws Exception {
+            Integer entryId = parkedCarThatLeft();
+            pay(entryId, "CASH").andExpect(status().isCreated());
+            at("2026-12-09T11:00:00");
+            enter("ABC123");
+
+            vehicleStatus("ABC123")
+                    .andExpect(jsonPath("$.state").value("INSIDE"))
+                    .andExpect(jsonPath("$.entry.entryTime").value("2026-12-09T16:00:00Z"));
+        }
+
+        @Test
+        void cancelledEntriesDoNotCount() throws Exception {
+            Integer entryId = enter("ABC123");
+            cancel(entryId, operator).andExpect(status().isOk());
+
+            vehicleStatus("ABC123")
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.message").value("No hay registros de la placa ABC123"));
+        }
+
+        @Test
+        void unknownPlateReturns404AndInvalidPlate400() throws Exception {
+            vehicleStatus("ZZZ999").andExpect(status().isNotFound());
+            vehicleStatus("A1")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.plate").value("La placa debe tener entre 4 y 8 letras o números"));
+        }
+
+        @Test
+        void requiresAuthentication() throws Exception {
+            mvc.perform(get("/entries/vehicle-status/{plate}", "ABC123")).andExpect(status().isUnauthorized());
         }
     }
 

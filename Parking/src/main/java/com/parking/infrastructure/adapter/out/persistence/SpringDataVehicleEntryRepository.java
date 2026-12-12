@@ -20,6 +20,9 @@ interface SpringDataVehicleEntryRepository extends JpaRepository<VehicleEntry, L
     boolean existsByPlateAndStatus(String plate, EntryStatus status);
 
     @EntityGraph(attributePaths = {"space", "registeredBy"})
+    Optional<VehicleEntry> findFirstByPlateAndStatusNotOrderByEntryTimeDescIdDesc(String plate, EntryStatus status);
+
+    @EntityGraph(attributePaths = {"space", "registeredBy"})
     List<VehicleEntry> findAllByStatusOrderByEntryTimeDescIdDesc(EntryStatus status);
 
     @Override

@@ -9,10 +9,12 @@ import com.parking.domain.entity.PaymentStatus;
 import com.parking.domain.entity.PlateRecognition;
 import com.parking.domain.entity.User;
 import com.parking.domain.entity.VehicleEntry;
+import com.parking.domain.entity.VehicleStatus;
 import com.parking.infrastructure.adapter.in.rest.dto.EntryHistoryResponse;
 import com.parking.infrastructure.adapter.in.rest.dto.EntryResponse;
 import com.parking.infrastructure.adapter.in.rest.dto.PlateRecognitionResponse;
 import com.parking.infrastructure.adapter.in.rest.dto.RegisterEntryRequest;
+import com.parking.infrastructure.adapter.in.rest.dto.VehicleStatusResponse;
 import com.parking.infrastructure.config.OcrProperties;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -87,6 +89,12 @@ public class EntryRestMapper {
                 .toList();
         return new EntryHistoryResponse(content, history.page(), history.size(),
                 history.totalElements(), history.totalPages());
+    }
+
+    public VehicleStatusResponse toResponse(VehicleStatus status) {
+        VehicleEntry entry = status.entry();
+        return new VehicleStatusResponse(entry.getPlate(), status.state(), status.checkedAt(), status.minutesInside(),
+                toSummary(status.estimatedCharge()), toResponse(entry, status.payment()));
     }
 
     public PlateRecognitionResponse toResponse(PlateRecognition recognition) {

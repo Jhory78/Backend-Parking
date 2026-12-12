@@ -230,7 +230,7 @@ La carpeta `src/test` replica los paquetes de `src/main`.
 | Arquitectura | `HexagonalArchitectureTest` (9 reglas de dependencias) | ms |
 | Dominio | `domain/entity/*Test` (incluye `LicensePlateTest`: normalización, formatos y corrección del OCR; `TariffTest`: reglas del cobro) | ms |
 | Casos de uso | `application/usecase/UserServiceTest`, `AuthServiceTest` (adaptadores en memoria, sin Spring; incluyen lo que se audita) | ms |
-| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `SprintFourAcceptanceTest` (RF-25..30, reloj simulado con `@MockitoBean Clock`), `SprintFiveAcceptanceTest` (RF-31..39 y cancelación de ingresos; restaura la tarifa en `@AfterEach`), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
+| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `SprintFourAcceptanceTest` (RF-25..30, reloj simulado con `@MockitoBean Clock`), `SprintFiveAcceptanceTest` (RF-31..39, RF-46, RF-47 y cancelación de ingresos; restaura la tarifa en `@AfterEach`), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
 | Migraciones | `infrastructure/adapter/out/persistence/UsersSchemaMigrationTest`, `VehicleEntriesSchemaMigrationTest` | s |
 
 > En Windows, si `mvn clean` no logra borrar `target/` (la extensión Java de VS Code bloquea archivos),

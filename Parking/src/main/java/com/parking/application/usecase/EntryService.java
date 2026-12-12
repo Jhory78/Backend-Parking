@@ -23,11 +23,13 @@ import com.parking.domain.entity.EntryHistoryQuery;
 import com.parking.domain.entity.EntryStatus;
 import com.parking.domain.entity.LicensePlate;
 import com.parking.domain.entity.ParkingSpace;
+import com.parking.domain.entity.Payment;
 import com.parking.domain.entity.PlateReading;
 import com.parking.domain.entity.PlateRecognition;
 import com.parking.domain.entity.Role;
 import com.parking.domain.entity.User;
 import com.parking.domain.entity.VehicleEntry;
+import com.parking.domain.entity.VehicleStatus;
 import com.parking.domain.entity.VehicleType;
 import com.parking.domain.exception.ActiveEntryNotFoundException;
 import com.parking.domain.exception.EntryCancellationExpiredException;
@@ -36,6 +38,7 @@ import com.parking.domain.exception.FieldValidationException;
 import com.parking.domain.exception.PlateNotRecognizedException;
 import com.parking.domain.exception.UserNotFoundException;
 import com.parking.domain.exception.VehicleAlreadyInsideException;
+import com.parking.domain.exception.VehicleNotRegisteredException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -192,8 +195,7 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
         }
 
         String plate = LicensePlate.normalize(query.plate());
-        EntryHistoryPage history = entryRepository.findHistory(new EntryHistoryQuery(
-                plate.isEmpty() ? null : plate, query.from(), query.to(), query.page(), query.size()));
+        EntryHistoryPage history = entryRepository.findHistory(query.withPlate(plate.isEmpty() ? null : plate));
 
         // Only entries with a charge can have a payment; one query for the whole page
         List<Long> chargedEntryIds = history.entries().stream()
@@ -203,6 +205,17 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
         return chargedEntryIds.isEmpty()
                 ? history
                 : history.withPayments(paymentRepository.findValidByEntryIds(chargedEntryIds));
+    }
+
+    @Override
+    public VehicleStatus findVehicleStatus(String rawPlate) {
+        LicensePlate plate = LicensePlate.of(rawPlate);
+        VehicleEntry entry = entryRepository.findLatestNotCancelledByPlate(plate.value())
+                .orElseThrow(() -> new VehicleNotRegisteredException(plate.value()));
+        Payment payment = entry.getCharge() == null
+                ? null
+                : paymentRepository.findValidByEntryIds(List.of(entry.getId())).stream().findFirst().orElse(null);
+        return VehicleStatus.of(entry, payment, tariffRepository.load(), now());
     }
 
     /** RF-01: JPEG or PNG, checked by content (the declared content type can lie). */

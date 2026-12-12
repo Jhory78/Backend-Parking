@@ -25,6 +25,7 @@ public final class ApiRoutes {
     public static final String ENTRIES_EXIT = "/exit";
     public static final String ENTRIES_ACTIVE = "/active";
     public static final String ENTRY_CANCEL = "/{entryId}/cancel";
+    public static final String ENTRIES_VEHICLE_STATUS = "/vehicle-status/{plate}";
 
     public static final String BACKUPS = "/backups";
     public static final String BACKUP_BY_NAME = "/{fileName}";

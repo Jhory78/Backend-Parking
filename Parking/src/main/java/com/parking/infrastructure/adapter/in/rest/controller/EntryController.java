@@ -7,12 +7,15 @@ import com.parking.application.port.in.RecognizePlateUseCase;
 import com.parking.application.port.in.RegisterEntryUseCase;
 import com.parking.application.port.in.RegisterExitUseCase;
 import com.parking.domain.entity.EntryHistoryQuery;
+import com.parking.domain.entity.EntryStatus;
+import com.parking.domain.entity.VehicleType;
 import com.parking.infrastructure.adapter.in.rest.dto.EntryHistoryResponse;
 import com.parking.infrastructure.adapter.in.rest.dto.EntryResponse;
 import com.parking.infrastructure.adapter.in.rest.dto.PlateRecognitionResponse;
 import com.parking.infrastructure.adapter.in.rest.dto.ReasonRequest;
 import com.parking.infrastructure.adapter.in.rest.dto.RegisterEntryRequest;
 import com.parking.infrastructure.adapter.in.rest.dto.RegisterExitRequest;
+import com.parking.infrastructure.adapter.in.rest.dto.VehicleStatusResponse;
 import com.parking.infrastructure.adapter.in.rest.mapper.EntryRestMapper;
 import com.parking.infrastructure.utils.constants.ApiRoutes;
 import jakarta.validation.Valid;
@@ -87,13 +90,21 @@ public class EntryController {
         return mapper.toResponses(findEntriesUseCase.findActiveEntries());
     }
 
-    /** RF-10: entry history, closed entries included, most recent first. */
+    /** RF-47: where the vehicle is now (its space) and since when. 404 when the plate has no entries. */
+    @GetMapping(ApiRoutes.ENTRIES_VEHICLE_STATUS)
+    public VehicleStatusResponse findVehicleStatus(@PathVariable String plate) {
+        return mapper.toResponse(findEntriesUseCase.findVehicleStatus(plate));
+    }
+
+    /** RF-10, RF-46: entry history, closed entries included, most recent first. Every filter is optional. */
     @GetMapping
     public EntryHistoryResponse findHistory(@RequestParam(required = false) String plate,
+                                            @RequestParam(required = false) VehicleType vehicleType,
+                                            @RequestParam(required = false) EntryStatus status,
                                             @RequestParam(required = false) Instant from,
                                             @RequestParam(required = false) Instant to,
                                             @RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "20") int size) {
-        return mapper.toResponse(findEntriesUseCase.findHistory(new EntryHistoryQuery(plate, from, to, page, size)));
+        return mapper.toResponse(findEntriesUseCase.findHistory(new EntryHistoryQuery(plate, vehicleType, status, from, to, page, size)));
     }
 }

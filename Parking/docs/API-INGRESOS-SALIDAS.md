@@ -205,6 +205,65 @@ nunca reciben la misma plaza.
 
 ---
 
+## `GET /entries`: historial con filtros (RF-10, RF-46)
+
+Todos los ingresos, también los cerrados y cancelados, **del más reciente al más antiguo**. Todos los filtros son
+opcionales y se combinan (deben cumplirse todos).
+
+| Parámetro | Ejemplo | Filtra |
+|---|---|---|
+| `plate` | `ABC` | Placas que **contienen** el texto (se normaliza: `abc-1` busca `ABC1`) |
+| `vehicleType` | `CAR`, `MOTORCYCLE` | Tipo de vehículo (Sprint 5) |
+| `status` | `ACTIVE`, `CLOSED`, `CANCELLED` | Estado del ingreso (Sprint 5) |
+| `from` | `2026-12-09T05:00:00Z` | Hora de ingreso **desde** (incluida), en UTC |
+| `to` | `2026-12-10T05:00:00Z` | Hora de ingreso **hasta** (excluida), en UTC |
+| `page`, `size` | `0`, `20` | Página desde 0; `size` entre 1 y 100 |
+
+**200 OK**: `{ "content": EntryResponse[], "page", "size", "totalElements", "totalPages" }`.
+
+| Código | `message` / `fieldErrors` | Cuándo |
+|---|---|---|
+| 400 | `Valor inválido para el parámetro 'vehicleType'` (o `'status'`, `'from'`, `'to'`) | Valor desconocido o fecha mal escrita |
+| 400 | `from`: `La fecha inicial no puede ser posterior a la final` | |
+| 400 | `page` / `size` | Página negativa o tamaño fuera de 1 a 100 |
+
+Para filtrar por un día local de Bogotá (UTC-5), `from` es ese día a las `05:00:00Z` y `to` el día siguiente a la misma hora.
+
+---
+
+## `GET /entries/vehicle-status/{plate}`: estado actual de un vehículo (RF-47, Sprint 5)
+
+Dónde está ahora el vehículo con esa placa y desde cuándo, según su **último ingreso no cancelado**. La placa se
+normaliza (`abc-123` es `ABC123`).
+
+**200 OK**
+
+```json
+{
+  "plate": "ABC123",
+  "state": "INSIDE",
+  "checkedAt": "2026-12-09T15:05:00Z",
+  "minutesInside": 125,
+  "estimatedCharge": { "rateType": "STANDARD", "hourlyRate": 3000, "billedHours": 3, "minimumApplied": false, "amount": 9000 },
+  "entry": { "id": 7, "plate": "ABC123", "space": { "id": 1, "code": "C-01" }, "entryTime": "2026-12-09T13:00:00Z", "status": "ACTIVE", "...": "EntryResponse completo" }
+}
+```
+
+| `state` | Significa | `minutesInside` y `estimatedCharge` |
+|---|---|---|
+| `INSIDE` | Está parqueado en `entry.space` desde `entry.entryTime` | Minutos hasta `checkedAt` y lo que pagaría si saliera ahora |
+| `AWAITING_PAYMENT` | Se registró la salida pero no ha pagado: sigue ocupando `entry.space` (RF-34) | `null`; el cobro está en `entry.charge` |
+| `LEFT` | Ya se fue: pagó (`entry.payment`) o no tenía nada que pagar | `null` |
+
+**Errores**
+
+| Código | `message` / `fieldErrors` | Cuándo |
+|---|---|---|
+| 400 | `plate`: `La placa debe tener entre 4 y 8 letras o números` | Placa demasiado corta o larga |
+| 404 | `No hay registros de la placa ABC123` | La placa nunca entró, o todos sus ingresos se cancelaron |
+
+---
+
 ## Cambios en Sprint 2 (retrocompatibles)
 
 ### `SpaceResponse` tiene dos campos nuevos

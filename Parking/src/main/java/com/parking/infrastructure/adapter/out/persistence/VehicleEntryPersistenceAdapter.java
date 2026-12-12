@@ -69,12 +69,23 @@ public class VehicleEntryPersistenceAdapter implements VehicleEntryRepositoryPor
                 page.getTotalElements(), page.getTotalPages());
     }
 
+    @Override
+    public Optional<VehicleEntry> findLatestNotCancelledByPlate(String plate) {
+        return springDataRepository.findFirstByPlateAndStatusNotOrderByEntryTimeDescIdDesc(plate, EntryStatus.CANCELLED);
+    }
+
     /** Built per query because PostgreSQL cannot type a NULL parameter in "(:from IS NULL OR ...)". */
     private static Specification<VehicleEntry> matching(EntryHistoryQuery query) {
         return (root, criteriaQuery, builder) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (query.plate() != null) {
                 predicates.add(builder.like(root.<String>get("plate"), "%" + query.plate() + "%"));
+            }
+            if (query.vehicleType() != null) {
+                predicates.add(builder.equal(root.get("vehicleType"), query.vehicleType()));
+            }
+            if (query.status() != null) {
+                predicates.add(builder.equal(root.get("status"), query.status()));
             }
             if (query.from() != null) {
                 predicates.add(builder.greaterThanOrEqualTo(root.<Instant>get("entryTime"), query.from()));

@@ -26,4 +26,7 @@ public interface VehicleEntryRepositoryPort {
 
     /** Most recent entry first. */
     EntryHistoryPage findHistory(EntryHistoryQuery query);
+
+    /** The most recent entry of the plate that was not cancelled, active or not. */
+    Optional<VehicleEntry> findLatestNotCancelledByPlate(String plate);
 }
