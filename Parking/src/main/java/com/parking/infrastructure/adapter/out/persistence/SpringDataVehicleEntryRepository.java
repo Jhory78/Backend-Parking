@@ -8,6 +8,10 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.time.Instant;
 
 import java.util.List;
 import java.util.Optional;
@@ -24,6 +28,14 @@ interface SpringDataVehicleEntryRepository extends JpaRepository<VehicleEntry, L
 
     @EntityGraph(attributePaths = {"space", "registeredBy"})
     List<VehicleEntry> findAllByStatusOrderByEntryTimeDescIdDesc(EntryStatus status);
+
+    @EntityGraph(attributePaths = {"space"})
+    List<VehicleEntry> findAllByEntryTimeGreaterThanEqualAndEntryTimeLessThan(Instant from, Instant to);
+
+    @Query("SELECT e FROM VehicleEntry e WHERE e.status <> :cancelled AND e.entryTime < :to"
+            + " AND (e.exitTime IS NULL OR e.exitTime > :from)")
+    List<VehicleEntry> findParkedBetween(@Param("from") Instant from, @Param("to") Instant to,
+                                         @Param("cancelled") EntryStatus cancelled);
 
     @Override
     @EntityGraph(attributePaths = {"space", "registeredBy"})

@@ -41,7 +41,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Acceptance tests for the Sprint 5 payment stories (RF-31 to RF-34), cancelling a mistaken entry and
- * configuring the tariff (RF-35 to RF-39), the history filters (RF-46) and the status of a vehicle (RF-47).
+ * configuring the tariff (RF-35 to RF-39), the history filters (RF-46), the status of a vehicle (RF-47) and the reports (RF-48 to RF-50).
  * <p>
  * Same set-up as {@link SprintFourAcceptanceTest}: mocked clock and the rates of the V7 migration.
  * A car that stays from 08:00 to 10:05 pays 3 hours at 3 000 = 9 000.
@@ -862,6 +862,226 @@ class SprintFiveAcceptanceTest {
         @Test
         void requiresAuthentication() throws Exception {
             mvc.perform(get("/entries/vehicle-status/{plate}", "ABC123")).andExpect(status().isUnauthorized());
+        }
+    }
+
+    // ── RF-48 to RF-50: reports ─────────────────────────────────────
+
+    /**
+     * Tuesday 1 and Wednesday 2 of December 2026, seen from the 9th:
+     * <ul>
+     *   <li>01: ABC123 (car) 08:00-10:05, pays 9 000 in cash; XYZ12A (motorcycle) 09:00-09:30, pays the
+     *       minimum 1 500 by card.</li>
+     *   <li>02: ABC123 08:30-09:00, pays 3 000 by transfer and the payment is voided; DEF456 comes in at 08:45
+     *       and is cancelled; GHI789 comes in at 09:15 and is still inside.</li>
+     * </ul>
+     */
+    private void twoDaysOfActivity() throws Exception {
+        at("2026-12-01T08:00:00");
+        enter("ABC123");
+        at("2026-12-01T09:00:00");
+        enter("XYZ12A");
+        at("2026-12-01T09:30:00");
+        pay(JsonPath.read(exit("XYZ12A").andReturn().getResponse().getContentAsString(), "$.id"), "CARD")
+                .andExpect(status().isCreated());
+        at("2026-12-01T10:05:00");
+        pay(JsonPath.read(exit("ABC123").andReturn().getResponse().getContentAsString(), "$.id"), "CASH")
+                .andExpect(status().isCreated());
+
+        at("2026-12-02T08:30:00");
+        enter("ABC123");
+        at("2026-12-02T08:45:00");
+        cancel(enter("DEF456"), operator).andExpect(status().isOk());
+        at("2026-12-02T09:00:00");
+        Integer voided = paymentId(pay(
+                JsonPath.read(exit("ABC123").andReturn().getResponse().getContentAsString(), "$.id"), "TRANSFER"));
+        voidPayment(voided, admin, REASON).andExpect(status().isOk());
+        at("2026-12-02T09:15:00");
+        enter("GHI789");
+
+        at("2026-12-09T10:00:00");
+    }
+
+    private ResultActions report(String name, String from, String to, String bearer) throws Exception {
+        return mvc.perform(get("/reports/" + name).param("from", from).param("to", to).header("Authorization", bearer));
+    }
+
+    @Nested
+    class RF48_IncomeReport {
+
+        @Test
+        void incomeByDayVehicleTypeAndPaymentMethodLeavingOutVoidedPayments() throws Exception {
+            twoDaysOfActivity();
+
+            report("income", "2026-12-01", "2026-12-02", admin)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.from").value("2026-12-01"))
+                    .andExpect(jsonPath("$.to").value("2026-12-02"))
+                    .andExpect(jsonPath("$.timeZone").value("America/Bogota"))
+                    .andExpect(jsonPath("$.total.amount").value(10500))
+                    .andExpect(jsonPath("$.total.payments").value(2))
+                    .andExpect(jsonPath("$.byVehicleType[0].vehicleType").value("CAR"))
+                    .andExpect(jsonPath("$.byVehicleType[0].amount").value(9000))
+                    .andExpect(jsonPath("$.byVehicleType[1].vehicleType").value("MOTORCYCLE"))
+                    .andExpect(jsonPath("$.byVehicleType[1].amount").value(1500))
+                    .andExpect(jsonPath("$.byPaymentMethod[0].method").value("CASH"))
+                    .andExpect(jsonPath("$.byPaymentMethod[0].amount").value(9000))
+                    .andExpect(jsonPath("$.byPaymentMethod[1].amount").value(1500))
+                    .andExpect(jsonPath("$.byPaymentMethod[2].method").value("TRANSFER"))
+                    .andExpect(jsonPath("$.byPaymentMethod[2].payments").value(0))
+                    .andExpect(jsonPath("$.days.length()").value(2))
+                    .andExpect(jsonPath("$.days[0].date").value("2026-12-01"))
+                    .andExpect(jsonPath("$.days[0].amount").value(10500))
+                    .andExpect(jsonPath("$.days[0].byVehicleType[1].amount").value(1500))
+                    .andExpect(jsonPath("$.days[1].date").value("2026-12-02"))
+                    .andExpect(jsonPath("$.days[1].amount").value(0))
+                    .andExpect(jsonPath("$.voided.amount").value(3000))
+                    .andExpect(jsonPath("$.voided.payments").value(1));
+        }
+
+        @Test
+        void anotherPeriodHasNoIncome() throws Exception {
+            twoDaysOfActivity();
+
+            report("income", "2026-12-03", "2026-12-03", admin)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.total.amount").value(0))
+                    .andExpect(jsonPath("$.days[0].payments").value(0));
+        }
+
+        @Test
+        void thePeriodMustBeValid() throws Exception {
+            report("income", "2026-12-05", "2026-12-01", admin)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.from").value("La fecha inicial no puede ser posterior a la final"));
+            report("income", "2026-12-10", "2026-12-11", admin)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.from").value("La fecha inicial no puede ser futura"));
+            report("income", "2025-01-01", "2026-12-09", admin)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.to").value("El período no puede superar 366 días"));
+            mvc.perform(get("/reports/income").param("to", "2026-12-09").header("Authorization", admin))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.from").value("La fecha inicial es obligatoria"));
+            report("income", "01/12/2026", "2026-12-09", admin)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value("Valor inválido para el parámetro 'from'"));
+        }
+
+        @Test
+        void onlyAdministratorsSeeReports() throws Exception {
+            report("income", "2026-12-01", "2026-12-02", operator).andExpect(status().isForbidden());
+            report("vehicles", "2026-12-01", "2026-12-02", operator).andExpect(status().isForbidden());
+            report("occupancy", "2026-12-01", "2026-12-02", operator).andExpect(status().isForbidden());
+            mvc.perform(get("/reports/income").param("from", "2026-12-01").param("to", "2026-12-02"))
+                    .andExpect(status().isUnauthorized());
+        }
+    }
+
+    @Nested
+    class RF49_VehiclesReport {
+
+        @Test
+        void countsAndDetailOfTheVehiclesServed() throws Exception {
+            twoDaysOfActivity();
+
+            report("vehicles", "2026-12-01", "2026-12-02", admin)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalEntries").value(4))
+                    .andExpect(jsonPath("$.uniqueVehicles").value(3))
+                    .andExpect(jsonPath("$.cancelledEntries").value(1))
+                    .andExpect(jsonPath("$.stillInside").value(1))
+                    // (125 + 30 + 30) / 3
+                    .andExpect(jsonPath("$.averageStayMinutes").value(62))
+                    .andExpect(jsonPath("$.byVehicleType[0].vehicleType").value("CAR"))
+                    .andExpect(jsonPath("$.byVehicleType[0].entries").value(3))
+                    .andExpect(jsonPath("$.byVehicleType[0].uniqueVehicles").value(2))
+                    .andExpect(jsonPath("$.byVehicleType[0].averageStayMinutes").value(78))
+                    .andExpect(jsonPath("$.byVehicleType[0].percentage").value(75.0))
+                    .andExpect(jsonPath("$.byVehicleType[1].entries").value(1))
+                    .andExpect(jsonPath("$.byVehicleType[1].percentage").value(25.0))
+                    .andExpect(jsonPath("$.days[0].entries").value(2))
+                    .andExpect(jsonPath("$.days[0].byVehicleType[1].entries").value(1))
+                    .andExpect(jsonPath("$.days[1].entries").value(2))
+                    .andExpect(jsonPath("$.entries[*].plate", contains("ABC123", "XYZ12A", "ABC123", "GHI789")))
+                    .andExpect(jsonPath("$.entries[0].space").value("C-01"))
+                    .andExpect(jsonPath("$.entries[0].durationMinutes").value(125))
+                    .andExpect(jsonPath("$.entries[0].amountCharged").value(9000))
+                    .andExpect(jsonPath("$.entries[0].paymentStatus").value("PAID"))
+                    .andExpect(jsonPath("$.entries[2].paymentStatus").value("PENDING"))
+                    .andExpect(jsonPath("$.entries[3].status").value("ACTIVE"))
+                    .andExpect(jsonPath("$.entries[3].amountCharged").value(nullValue()))
+                    .andExpect(jsonPath("$.entries[3].paymentStatus").value("NO_CHARGE"));
+        }
+
+        @Test
+        void anEmptyPeriodHasNoAverage() throws Exception {
+            report("vehicles", "2026-12-09", "2026-12-09", admin)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalEntries").value(0))
+                    .andExpect(jsonPath("$.averageStayMinutes").value(nullValue()))
+                    .andExpect(jsonPath("$.byVehicleType[0].percentage").value(0.0))
+                    .andExpect(jsonPath("$.entries", empty()));
+        }
+    }
+
+    @Nested
+    class RF50_OccupancyReport {
+
+        @Test
+        void peakHoursAndBusiestDays() throws Exception {
+            twoDaysOfActivity();
+
+            report("occupancy", "2026-12-01", "2026-12-02", admin)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalSpaces").isNumber())
+                    .andExpect(jsonPath("$.byHour.length()").value(24))
+                    // 01: ABC123 all the hour and XYZ12A half of it; 02: GHI789 from 09:15
+                    .andExpect(jsonPath("$.byHour[9].entries").value(2))
+                    .andExpect(jsonPath("$.byHour[9].averageVehicles").value(1.13))
+                    // the cancelled DEF456 does not count
+                    .andExpect(jsonPath("$.byHour[8].entries").value(2))
+                    .andExpect(jsonPath("$.byHour[8].averageVehicles").value(0.75))
+                    .andExpect(jsonPath("$.byHour[15].averageVehicles").value(0.5))
+                    .andExpect(jsonPath("$.byHour[3].averageVehicles").value(0.0))
+                    .andExpect(jsonPath("$.peakHours", contains(9, 8, 10)))
+                    .andExpect(jsonPath("$.days[0].entries").value(2))
+                    .andExpect(jsonPath("$.days[0].peakVehicles").value(2))
+                    .andExpect(jsonPath("$.days[0].peakHour").value(9))
+                    .andExpect(jsonPath("$.days[1].entries").value(2))
+                    .andExpect(jsonPath("$.days[1].peakVehicles").value(1))
+                    .andExpect(jsonPath("$.days[1].peakHour").value(10))
+                    .andExpect(jsonPath("$.busiestDays", contains("2026-12-01", "2026-12-02")))
+                    .andExpect(jsonPath("$.byWeekday[1].dayOfWeek").value("TUESDAY"))
+                    .andExpect(jsonPath("$.byWeekday[1].days").value(1))
+                    .andExpect(jsonPath("$.byWeekday[1].averageEntries").value(2.0))
+                    .andExpect(jsonPath("$.byWeekday[0].days").value(0))
+                    .andExpect(jsonPath("$.busiestWeekday").value("TUESDAY"));
+        }
+
+        @Test
+        void hoursAfterNowAreLeftOut() throws Exception {
+            at("2026-12-09T08:00:00");
+            enter("ABC123");
+            at("2026-12-09T10:30:00");
+
+            // 08:00-10:30 parked: hours 8 and 9 full, hour 10 is half over and full; later hours have not come yet
+            report("occupancy", "2026-12-09", "2026-12-09", admin)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.byHour[10].averageVehicles").value(1.0))
+                    .andExpect(jsonPath("$.byHour[11].averageVehicles").value(0.0))
+                    .andExpect(jsonPath("$.days[0].peakVehicles").value(1))
+                    .andExpect(jsonPath("$.peakHours", contains(8, 9, 10)));
+        }
+
+        @Test
+        void anEmptyPeriodHasNoPeaks() throws Exception {
+            report("occupancy", "2026-12-09", "2026-12-09", admin)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.peakHours", empty()))
+                    .andExpect(jsonPath("$.busiestDays", empty()))
+                    .andExpect(jsonPath("$.busiestWeekday").value(nullValue()))
+                    .andExpect(jsonPath("$.days[0].peakHour").value(nullValue()));
         }
     }
 

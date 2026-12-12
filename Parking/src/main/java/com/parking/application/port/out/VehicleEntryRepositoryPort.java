@@ -4,6 +4,7 @@ import com.parking.domain.entity.EntryHistoryPage;
 import com.parking.domain.entity.EntryHistoryQuery;
 import com.parking.domain.entity.VehicleEntry;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -29,4 +30,10 @@ public interface VehicleEntryRepositoryPort {
 
     /** The most recent entry of the plate that was not cancelled, active or not. */
     Optional<VehicleEntry> findLatestNotCancelledByPlate(String plate);
+
+    /** RF-49: entries with {@code from <= entryTime < to}, cancelled ones included, with their space. */
+    List<VehicleEntry> findEnteredBetween(Instant from, Instant to);
+
+    /** RF-50: entries that were not cancelled and whose vehicle was parked at some time between from and to. */
+    List<VehicleEntry> findParkedBetween(Instant from, Instant to);
 }

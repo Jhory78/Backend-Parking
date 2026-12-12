@@ -45,6 +45,11 @@ public final class ApiRoutes {
 
     public static final String AUDIT_LOG = "/audit-log";
 
+    public static final String REPORTS = "/reports";
+    public static final String REPORTS_INCOME = "/income";
+    public static final String REPORTS_VEHICLES = "/vehicles";
+    public static final String REPORTS_OCCUPANCY = "/occupancy";
+
     private ApiRoutes() {
     }
 }

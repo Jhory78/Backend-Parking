@@ -125,6 +125,21 @@ Contrato para el frontend: [API-COBROS.md](API-COBROS.md). Migración V7.
   `ADMIN`. Cambia las entidades (`Rate.changeHourlyRate`, `TariffSettings.changeNightRange` y `changeMinimumCharge`,
   `Holiday`) y audita los valores antes y después con `AuditEvent.changes`.
 
+### Reportes (Sprint 5, RF-48 a RF-50)
+
+Contrato para el frontend: [API-REPORTES.md](API-REPORTES.md).
+
+- `GenerateReportUseCase`, implementado por `ReportService` (solo lectura), carga los datos con consultas por rango
+  (`PaymentRepositoryPort.findPaidBetween`, `VehicleEntryRepositoryPort.findEnteredBetween` y
+  `findParkedBetween`) y **los cálculos viven en el dominio**, en `com.parking.domain.report`: `ReportPeriod`
+  (días locales, validación del período), `IncomeReport`, `VehiclesReport` y `OccupancyReport`, todos con un
+  `of(...)` puro y probado de punta a punta.
+- La ocupación (RF-50) corta el período en horas locales hasta el momento del reporte y suma los segundos que cada
+  vehículo estuvo estacionado en cada hora; el pico diario se calcula con un barrido de entradas y salidas.
+- `ReportController` devuelve los registros del dominio tal cual: son valores inmutables de solo lectura, sin
+  entidades JPA, pensados para mostrarse; un DTO solo los copiaría. Las exportaciones a PDF y Excel (RF-51, RF-52)
+  parten de los mismos registros.
+
 ### Pagos: comprobante, anulación y liberación de la plaza (Sprint 5)
 
 Contrato para el frontend: [API-PAGOS.md](API-PAGOS.md). Migraciones V8 (SQL) y V9 (Java).
@@ -230,7 +245,7 @@ La carpeta `src/test` replica los paquetes de `src/main`.
 | Arquitectura | `HexagonalArchitectureTest` (9 reglas de dependencias) | ms |
 | Dominio | `domain/entity/*Test` (incluye `LicensePlateTest`: normalización, formatos y corrección del OCR; `TariffTest`: reglas del cobro) | ms |
 | Casos de uso | `application/usecase/UserServiceTest`, `AuthServiceTest` (adaptadores en memoria, sin Spring; incluyen lo que se audita) | ms |
-| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `SprintFourAcceptanceTest` (RF-25..30, reloj simulado con `@MockitoBean Clock`), `SprintFiveAcceptanceTest` (RF-31..39, RF-46, RF-47 y cancelación de ingresos; restaura la tarifa en `@AfterEach`), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
+| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `SprintFourAcceptanceTest` (RF-25..30, reloj simulado con `@MockitoBean Clock`), `SprintFiveAcceptanceTest` (RF-31..39, RF-46..50 y cancelación de ingresos; restaura la tarifa en `@AfterEach`), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
 | Migraciones | `infrastructure/adapter/out/persistence/UsersSchemaMigrationTest`, `VehicleEntriesSchemaMigrationTest` | s |
 
 > En Windows, si `mvn clean` no logra borrar `target/` (la extensión Java de VS Code bloquea archivos),
