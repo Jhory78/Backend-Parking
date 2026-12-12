@@ -10,7 +10,7 @@ configuración de despliegue:
 - [Parking/docs/API-INGRESOS-SALIDAS.md](Parking/docs/API-INGRESOS-SALIDAS.md): API de ingresos y salidas de vehículos.
 - [Parking/docs/API-COBROS.md](Parking/docs/API-COBROS.md): API de tarifas, cobro y pago.
 - [Parking/docs/API-PAGOS.md](Parking/docs/API-PAGOS.md): API de comprobantes, anulación de pagos y cancelación de ingresos.
-- [Parking/docs/API-REPORTES.md](Parking/docs/API-REPORTES.md): API de reportes de ingresos, vehículos atendidos y ocupación.
+- [Parking/docs/API-REPORTES.md](Parking/docs/API-REPORTES.md): API de reportes de ingresos, vehículos atendidos y ocupación, y su exportación a PDF y Excel.
 
 ## Inicio rápido
 

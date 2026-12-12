@@ -49,6 +49,9 @@ public final class ApiRoutes {
     public static final String REPORTS_INCOME = "/income";
     public static final String REPORTS_VEHICLES = "/vehicles";
     public static final String REPORTS_OCCUPANCY = "/occupancy";
+    public static final String REPORTS_INCOME_EXPORT = "/income/export";
+    public static final String REPORTS_VEHICLES_EXPORT = "/vehicles/export";
+    public static final String REPORTS_OCCUPANCY_EXPORT = "/occupancy/export";
 
     private ApiRoutes() {
     }

@@ -137,8 +137,12 @@ Contrato para el frontend: [API-REPORTES.md](API-REPORTES.md).
 - La ocupación (RF-50) corta el período en horas locales hasta el momento del reporte y suma los segundos que cada
   vehículo estuvo estacionado en cada hora; el pico diario se calcula con un barrido de entradas y salidas.
 - `ReportController` devuelve los registros del dominio tal cual: son valores inmutables de solo lectura, sin
-  entidades JPA, pensados para mostrarse; un DTO solo los copiaría. Las exportaciones a PDF y Excel (RF-51, RF-52)
-  parten de los mismos registros.
+  entidades JPA, pensados para mostrarse; un DTO solo los copiaría.
+- **Exportar (RF-51, RF-52)** es presentación, como el JSON, así que vive en el adaptador REST
+  (`infrastructure/adapter/in/rest/export`): `ReportDocuments` convierte cada reporte en un `ReportDocument` neutro
+  (título, período, resumen y tablas de `ReportCell` con tipo), y `PdfReportWriter` (OpenPDF) y `ExcelReportWriter`
+  (Apache POI) escriben cualquier documento. Agregar un reporte solo pide su conversión; agregar un formato, un
+  escritor.
 
 ### Pagos: comprobante, anulación y liberación de la plaza (Sprint 5)
 
@@ -245,7 +249,7 @@ La carpeta `src/test` replica los paquetes de `src/main`.
 | Arquitectura | `HexagonalArchitectureTest` (9 reglas de dependencias) | ms |
 | Dominio | `domain/entity/*Test` (incluye `LicensePlateTest`: normalización, formatos y corrección del OCR; `TariffTest`: reglas del cobro) | ms |
 | Casos de uso | `application/usecase/UserServiceTest`, `AuthServiceTest` (adaptadores en memoria, sin Spring; incluyen lo que se audita) | ms |
-| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `SprintFourAcceptanceTest` (RF-25..30, reloj simulado con `@MockitoBean Clock`), `SprintFiveAcceptanceTest` (RF-31..39, RF-46..50 y cancelación de ingresos; restaura la tarifa en `@AfterEach`), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
+| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `SprintFourAcceptanceTest` (RF-25..30, reloj simulado con `@MockitoBean Clock`), `SprintFiveAcceptanceTest` (RF-31..39, RF-46..52 y cancelación de ingresos; lee los PDF y Excel generados; restaura la tarifa en `@AfterEach`), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
 | Migraciones | `infrastructure/adapter/out/persistence/UsersSchemaMigrationTest`, `VehicleEntriesSchemaMigrationTest` | s |
 
 > En Windows, si `mvn clean` no logra borrar `target/` (la extensión Java de VS Code bloquea archivos),

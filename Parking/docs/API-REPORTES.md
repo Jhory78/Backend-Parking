@@ -1,4 +1,4 @@
-# Contrato API: reportes (Sprint 5, RF-48 a RF-50)
+# Contrato API: reportes y su exportación (Sprint 5, RF-48 a RF-52)
 
 ## Generalidades
 
@@ -153,6 +153,48 @@ cancelados no cuentan. Los porcentajes son sobre `totalSpaces` (todas las plazas
 
 Un vehículo que sigue dentro cuenta hasta el momento del reporte, y las horas que aún no han pasado no entran en los
 promedios.
+
+---
+
+## Exportar a PDF y Excel (RF-51, RF-52)
+
+| Endpoint | Reporte |
+|---|---|
+| `GET /reports/income/export?from=&to=&format=` | Ingresos |
+| `GET /reports/vehicles/export?from=&to=&format=` | Vehículos atendidos |
+| `GET /reports/occupancy/export?from=&to=&format=` | Ocupación |
+
+`format` es `pdf` o `xlsx` (sin importar mayúsculas). Mismo período, mismos permisos (solo `ADMIN`) y mismos errores
+que el reporte; además, 400 con `fieldErrors.format`: `El formato debe ser pdf o xlsx` si falta o es otro.
+
+**200 OK**: el archivo, con
+
+| Formato | `Content-Type` |
+|---|---|
+| `pdf` | `application/pdf` |
+| `xlsx` | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` |
+
+y `Content-Disposition: attachment; filename="reporte-ingresos_2026-12-01_2026-12-31.pdf"` (`ingresos`, `vehiculos`
+u `ocupacion`). El encabezado está expuesto por CORS.
+
+Los dos formatos tienen el mismo contenido: título, período, fecha de generación, las cifras principales y las tablas
+del reporte.
+
+- **PDF:** A4 horizontal, listo para imprimir o enviar. Los encabezados de las tablas se repiten en cada página y
+  el pie lleva el número de página.
+- **Excel:** una hoja `Resumen` y una hoja por tabla (p. ej. `Ingresos por día`, `Detalle de vehículos`). Los montos,
+  cantidades, porcentajes y fechas son **números y fechas de verdad**, con formato, no texto: se pueden ordenar,
+  filtrar (cada hoja trae autofiltro y la fila de títulos fija) y usar en fórmulas. Los porcentajes ya vienen en
+  puntos (`75.0` es 75 %).
+
+Desde Angular:
+
+```ts
+this.http.get(url, { params: { from, to, format }, responseType: 'blob', observe: 'response' })
+```
+
+y descargar el `Blob` con un `<a download>` y `URL.createObjectURL`. Si falla, el cuerpo del error también llega como
+`Blob`: hay que leerlo (`await blob.text()`) para obtener el `ApiError`.
 
 ---
 

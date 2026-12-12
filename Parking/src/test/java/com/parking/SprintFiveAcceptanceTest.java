@@ -1,7 +1,10 @@
 package com.parking;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lowagie.text.pdf.PdfReader;
+import com.lowagie.text.pdf.parser.PdfTextExtractor;
 import com.parking.application.port.in.SynchronizeEntryBarrierUseCase;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -16,9 +19,11 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.UUID;
@@ -41,7 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Acceptance tests for the Sprint 5 payment stories (RF-31 to RF-34), cancelling a mistaken entry and
- * configuring the tariff (RF-35 to RF-39), the history filters (RF-46), the status of a vehicle (RF-47) and the reports (RF-48 to RF-50).
+ * configuring the tariff (RF-35 to RF-39), the history filters (RF-46), the status of a vehicle (RF-47), the reports (RF-48 to RF-50) and their export to PDF and Excel (RF-51, RF-52).
  * <p>
  * Same set-up as {@link SprintFourAcceptanceTest}: mocked clock and the rates of the V7 migration.
  * A car that stays from 08:00 to 10:05 pays 3 hours at 3 000 = 9 000.
@@ -1082,6 +1087,131 @@ class SprintFiveAcceptanceTest {
                     .andExpect(jsonPath("$.busiestDays", empty()))
                     .andExpect(jsonPath("$.busiestWeekday").value(nullValue()))
                     .andExpect(jsonPath("$.days[0].peakHour").value(nullValue()));
+        }
+    }
+
+    @Nested
+    class RF51_RF52_Export {
+
+        private MvcResult export(String report, String format) throws Exception {
+            return mvc.perform(get("/reports/{report}/export", report)
+                            .param("from", "2026-12-01").param("to", "2026-12-02").param("format", format)
+                            .header("Authorization", admin))
+                    .andExpect(status().isOk())
+                    .andReturn();
+        }
+
+        private String pdfText(byte[] pdf) throws Exception {
+            PdfReader reader = new PdfReader(pdf);
+            try {
+                PdfTextExtractor extractor = new PdfTextExtractor(reader);
+                StringBuilder text = new StringBuilder();
+                for (int page = 1; page <= reader.getNumberOfPages(); page++) {
+                    text.append(extractor.getTextFromPage(page)).append('\n');
+                }
+                return text.toString();
+            } finally {
+                reader.close();
+            }
+        }
+
+        @Test
+        void incomeReportAsPdf() throws Exception {
+            twoDaysOfActivity();
+
+            MvcResult result = export("income", "pdf");
+
+            assertThat(result.getResponse().getContentType()).isEqualTo("application/pdf");
+            assertThat(result.getResponse().getHeader("Content-Disposition"))
+                    .contains("attachment").contains("reporte-ingresos_2026-12-01_2026-12-02.pdf");
+            byte[] pdf = result.getResponse().getContentAsByteArray();
+            assertThat(new String(pdf, 0, 5, StandardCharsets.US_ASCII)).isEqualTo("%PDF-");
+            assertThat(pdfText(pdf))
+                    .contains("Reporte de ingresos económicos")
+                    .contains("Del 01/12/2026 al 02/12/2026")
+                    .contains("Total recibido")
+                    .contains("$ 10.500")
+                    .contains("Efectivo");
+        }
+
+        @Test
+        void incomeReportAsExcelKeepsNumbersAndDates() throws Exception {
+            twoDaysOfActivity();
+
+            MvcResult result = export("income", "XLSX");
+
+            assertThat(result.getResponse().getContentType())
+                    .isEqualTo("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            assertThat(result.getResponse().getHeader("Content-Disposition"))
+                    .contains("reporte-ingresos_2026-12-01_2026-12-02.xlsx");
+            try (XSSFWorkbook workbook = new XSSFWorkbook(
+                    new ByteArrayInputStream(result.getResponse().getContentAsByteArray()))) {
+                assertThat(workbook.getSheetAt(0).getSheetName()).isEqualTo("Resumen");
+                assertThat(workbook.getSheetAt(0).getRow(5).getCell(0).getStringCellValue()).isEqualTo("Total recibido");
+                assertThat(workbook.getSheetAt(0).getRow(5).getCell(1).getNumericCellValue()).isEqualTo(10500);
+
+                var days = workbook.getSheet("Ingresos por día");
+                assertThat(days.getRow(0).getCell(1).getStringCellValue()).isEqualTo("Carros");
+                assertThat(days.getRow(1).getCell(0).getLocalDateTimeCellValue().toLocalDate())
+                        .isEqualTo(LocalDate.of(2026, 12, 1));
+                assertThat(days.getRow(1).getCell(4).getNumericCellValue()).isEqualTo(10500);
+                // Totals row after the two days
+                assertThat(days.getRow(3).getCell(0).getStringCellValue()).isEqualTo("Total");
+                assertThat(days.getRow(3).getCell(4).getNumericCellValue()).isEqualTo(10500);
+
+                assertThat(workbook.getSheet("Por forma de pago").getRow(1).getCell(0).getStringCellValue())
+                        .isEqualTo("Efectivo");
+            }
+        }
+
+        @Test
+        void vehiclesReportAsExcelHasTheDetail() throws Exception {
+            twoDaysOfActivity();
+
+            try (XSSFWorkbook workbook = new XSSFWorkbook(
+                    new ByteArrayInputStream(export("vehicles", "xlsx").getResponse().getContentAsByteArray()))) {
+                var detail = workbook.getSheet("Detalle de vehículos");
+                assertThat(detail.getLastRowNum()).isEqualTo(4);
+                assertThat(detail.getRow(1).getCell(0).getStringCellValue()).isEqualTo("ABC123");
+                assertThat(detail.getRow(1).getCell(3).getLocalDateTimeCellValue())
+                        .isEqualTo(LocalDateTime.of(2026, 12, 1, 8, 0));
+                assertThat(detail.getRow(1).getCell(6).getNumericCellValue()).isEqualTo(9000);
+                assertThat(detail.getRow(4).getCell(4).getStringCellValue()).isEqualTo("Dentro");
+            }
+        }
+
+        @Test
+        void occupancyReportAsPdf() throws Exception {
+            twoDaysOfActivity();
+
+            assertThat(pdfText(export("occupancy", "pdf").getResponse().getContentAsByteArray()))
+                    .contains("Reporte de ocupación")
+                    .contains("Horas pico")
+                    .contains("09:00, 08:00, 10:00")
+                    .contains("Martes");
+        }
+
+        @Test
+        void theFormatAndThePeriodAreChecked() throws Exception {
+            mvc.perform(get("/reports/income/export").param("from", "2026-12-01").param("to", "2026-12-02")
+                            .param("format", "csv").header("Authorization", admin))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.format").value("El formato debe ser pdf o xlsx"));
+            mvc.perform(get("/reports/income/export").param("from", "2026-12-01").param("to", "2026-12-02")
+                            .header("Authorization", admin))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.format").exists());
+            mvc.perform(get("/reports/vehicles/export").param("from", "2026-12-05").param("to", "2026-12-01")
+                            .param("format", "pdf").header("Authorization", admin))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.from").exists());
+        }
+
+        @Test
+        void onlyAdministratorsExport() throws Exception {
+            mvc.perform(get("/reports/income/export").param("from", "2026-12-01").param("to", "2026-12-02")
+                            .param("format", "pdf").header("Authorization", operator))
+                    .andExpect(status().isForbidden());
         }
     }
 
