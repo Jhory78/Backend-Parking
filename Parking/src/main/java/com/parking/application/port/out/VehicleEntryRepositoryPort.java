@@ -36,4 +36,10 @@ public interface VehicleEntryRepositoryPort {
 
     /** RF-50: entries that were not cancelled and whose vehicle was parked at some time between from and to. */
     List<VehicleEntry> findParkedBetween(Instant from, Instant to);
+
+    /** RF-53: entries the operator registered with {@code after < entryTime <= until}, cancelled ones included. */
+    List<VehicleEntry> findRegisteredBy(Long operatorId, Instant after, Instant until);
+
+    /** RF-53: exits the operator registered with {@code after < exitTime <= until}. */
+    List<VehicleEntry> findExitsRegisteredBy(Long operatorId, Instant after, Instant until);
 }

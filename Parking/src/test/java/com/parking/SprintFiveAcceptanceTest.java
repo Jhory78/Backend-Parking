@@ -46,7 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Acceptance tests for the Sprint 5 payment stories (RF-31 to RF-34), cancelling a mistaken entry and
- * configuring the tariff (RF-35 to RF-39), the history filters (RF-46), the status of a vehicle (RF-47), the reports (RF-48 to RF-50) and their export to PDF and Excel (RF-51, RF-52).
+ * configuring the tariff (RF-35 to RF-39), the history filters (RF-46), the status of a vehicle (RF-47), the reports (RF-48 to RF-50) their export to PDF and Excel (RF-51, RF-52) and the shift closing (RF-53).
  * <p>
  * Same set-up as {@link SprintFourAcceptanceTest}: mocked clock and the rates of the V7 migration.
  * A car that stays from 08:00 to 10:05 pays 3 hours at 3 000 = 9 000.
@@ -78,6 +78,7 @@ class SprintFiveAcceptanceTest {
     @BeforeEach
     void resetParkingLot() throws Exception {
         at("2026-12-09T10:00:00");
+        jdbc.update("DELETE FROM shift_closures");
         jdbc.update("DELETE FROM payments");
         jdbc.update("DELETE FROM vehicle_entries");
         jdbc.update("UPDATE parking_spaces SET status = 'AVAILABLE', current_plate = NULL, occupied_since = NULL, awaiting_payment = FALSE");
@@ -1212,6 +1213,237 @@ class SprintFiveAcceptanceTest {
             mvc.perform(get("/reports/income/export").param("from", "2026-12-01").param("to", "2026-12-02")
                             .param("format", "pdf").header("Authorization", operator))
                     .andExpect(status().isForbidden());
+        }
+    }
+
+    // ── RF-53 ───────────────────────────────────────────────────────
+
+    @Nested
+    class RF53_ShiftClosing {
+
+        private ResultActions currentShift(String bearer) throws Exception {
+            return mvc.perform(get("/shifts/current").header("Authorization", bearer));
+        }
+
+        private ResultActions closeShift(String bearer, String body) throws Exception {
+            return mvc.perform(post("/shifts/current/close")
+                    .header("Authorization", bearer)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body));
+        }
+
+        private Integer closureId(ResultActions closing) throws Exception {
+            return JsonPath.read(closing.andExpect(status().isCreated()).andReturn().getResponse().getContentAsString(),
+                    "$.id");
+        }
+
+        /**
+         * The operator registers ABC123 at 08:00 and XYZ12A at 08:30, their exits at 09:00 (3 000, cash) and 09:10
+         * (1 500, card; the administrator voids it), and DEF456 at 09:15, cancelled at once.
+         */
+        private void aMorningShift() throws Exception {
+            at("2026-12-09T08:00:00");
+            enter("ABC123");
+            at("2026-12-09T08:30:00");
+            enter("XYZ12A");
+            at("2026-12-09T09:00:00");
+            pay(JsonPath.read(exit("ABC123").andReturn().getResponse().getContentAsString(), "$.id"), "CASH")
+                    .andExpect(status().isCreated());
+            at("2026-12-09T09:10:00");
+            Integer card = paymentId(pay(
+                    JsonPath.read(exit("XYZ12A").andReturn().getResponse().getContentAsString(), "$.id"), "CARD"));
+            voidPayment(card, admin, REASON).andExpect(status().isOk());
+            at("2026-12-09T09:15:00");
+            cancel(enter("DEF456"), operator).andExpect(status().isOk());
+            at("2026-12-09T10:00:00");
+        }
+
+        @Test
+        void aNewOperatorHasNothingToClose() throws Exception {
+            currentShift(operator)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.startedAt").value(nullValue()))
+                    .andExpect(jsonPath("$.movements", empty()))
+                    .andExpect(jsonPath("$.paymentCount").value(0));
+            closeShift(operator, "{}")
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value("No hay movimientos en el turno para cerrar"));
+        }
+
+        @Test
+        void theActiveShiftConsolidatesMovementsAndCharges() throws Exception {
+            aMorningShift();
+
+            currentShift(operator)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.startedAt").value("2026-12-09T13:00:00Z"))
+                    .andExpect(jsonPath("$.endedAt").value("2026-12-09T15:00:00Z"))
+                    .andExpect(jsonPath("$.entries").value(2))
+                    .andExpect(jsonPath("$.exits").value(2))
+                    .andExpect(jsonPath("$.cancelledEntries").value(1))
+                    .andExpect(jsonPath("$.entriesByVehicleType[0].entries").value(1))
+                    .andExpect(jsonPath("$.paymentCount").value(1))
+                    .andExpect(jsonPath("$.totalAmount").value(3000))
+                    .andExpect(jsonPath("$.expectedCash").value(3000))
+                    .andExpect(jsonPath("$.byPaymentMethod[1].method").value("CARD"))
+                    .andExpect(jsonPath("$.byPaymentMethod[1].amount").value(0))
+                    .andExpect(jsonPath("$.voidedPayments").value(1))
+                    .andExpect(jsonPath("$.voidedAmount").value(1500))
+                    .andExpect(jsonPath("$.movements[*].type",
+                            contains("ENTRY", "ENTRY", "EXIT", "EXIT", "ENTRY")))
+                    .andExpect(jsonPath("$.movements[2].plate").value("ABC123"))
+                    .andExpect(jsonPath("$.movements[2].amountCharged").value(3000))
+                    .andExpect(jsonPath("$.movements[4].cancelled").value(true))
+                    .andExpect(jsonPath("$.payments[*].voided", contains(false, true)));
+        }
+
+        @Test
+        void closingKeepsTheTotalsAndComparesTheCash() throws Exception {
+            aMorningShift();
+
+            closeShift(operator, "{\"cashCounted\": 2500, \"notes\": \"  Faltaron 500 en caja  \"}")
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.id").isNumber())
+                    .andExpect(jsonPath("$.operator.name").value("Operator"))
+                    .andExpect(jsonPath("$.startedAt").value("2026-12-09T13:00:00Z"))
+                    .andExpect(jsonPath("$.closedAt").value("2026-12-09T15:00:00Z"))
+                    .andExpect(jsonPath("$.entries").value(2))
+                    .andExpect(jsonPath("$.exits").value(2))
+                    .andExpect(jsonPath("$.cancelledEntries").value(1))
+                    .andExpect(jsonPath("$.payments").value(1))
+                    .andExpect(jsonPath("$.totalAmount").value(3000))
+                    .andExpect(jsonPath("$.cashAmount").value(3000))
+                    .andExpect(jsonPath("$.cardAmount").value(0))
+                    .andExpect(jsonPath("$.cashCounted").value(2500))
+                    .andExpect(jsonPath("$.cashDifference").value(-500))
+                    .andExpect(jsonPath("$.notes").value("Faltaron 500 en caja"))
+                    .andExpect(jsonPath("$.detail.movements.length()").value(5));
+        }
+
+        @Test
+        void theNextShiftStartsAtTheClosing() throws Exception {
+            aMorningShift();
+            closeShift(operator, "{}").andExpect(status().isCreated());
+
+            currentShift(operator)
+                    .andExpect(jsonPath("$.startedAt").value("2026-12-09T15:00:00Z"))
+                    .andExpect(jsonPath("$.movements", empty()));
+            closeShift(operator, "{}").andExpect(status().isConflict());
+
+            at("2026-12-09T10:30:00");
+            enter("GHI789");
+            at("2026-12-09T11:00:00");
+            closeShift(operator, "{}")
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.startedAt").value("2026-12-09T15:00:00Z"))
+                    .andExpect(jsonPath("$.entries").value(1))
+                    .andExpect(jsonPath("$.cashCounted").value(nullValue()))
+                    .andExpect(jsonPath("$.cashDifference").value(nullValue()));
+        }
+
+        @Test
+        void onlyTheMovementsOfTheOperatorCount() throws Exception {
+            enter("ABC123");
+            mvc.perform(post("/entries").header("Authorization", admin).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"plate\": \"XYZ789\"}"))
+                    .andExpect(status().isCreated());
+
+            currentShift(operator).andExpect(jsonPath("$.movements[*].plate", contains("ABC123")));
+        }
+
+        @Test
+        void theClosingDoesNotChangeWhenAPaymentIsVoidedLater() throws Exception {
+            Integer entryId = parkedCarThatLeft();
+            Integer paymentId = paymentId(pay(entryId, "CASH"));
+            Integer closureId = closureId(closeShift(operator, "{}"));
+            voidPayment(paymentId, admin, REASON).andExpect(status().isOk());
+
+            mvc.perform(get("/shifts/closures/{id}", closureId).header("Authorization", operator))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalAmount").value(9000))
+                    .andExpect(jsonPath("$.cashAmount").value(9000))
+                    .andExpect(jsonPath("$.detail.payments[0].voided").value(true));
+        }
+
+        @Test
+        void operatorsSeeTheirClosingsAndAdministratorsSeeAll() throws Exception {
+            enter("ABC123");
+            String body = closeShift(operator, "{}").andExpect(status().isCreated())
+                    .andReturn().getResponse().getContentAsString();
+            Integer operatorId = JsonPath.read(body, "$.operator.id");
+            mvc.perform(post("/entries").header("Authorization", admin).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"plate\": \"XYZ789\"}"))
+                    .andExpect(status().isCreated());
+            Integer adminClosure = closureId(closeShift(admin, "{}"));
+
+            mvc.perform(get("/shifts/closures").header("Authorization", operator))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content[*].operator.id", contains(operatorId)))
+                    .andExpect(jsonPath("$.content[0].detail").value(nullValue()));
+            mvc.perform(get("/shifts/closures/{id}", adminClosure).header("Authorization", operator))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.message").value("Cierre de turno no encontrado"));
+            mvc.perform(get("/shifts/closures").param("operatorId", operatorId.toString()).header("Authorization", admin))
+                    .andExpect(jsonPath("$.totalElements").value(1));
+            mvc.perform(get("/shifts/closures/{id}", adminClosure).header("Authorization", admin))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.detail.movements[0].plate").value("XYZ789"));
+        }
+
+        @Test
+        void theClosingIsAudited() throws Exception {
+            enter("ABC123");
+            Integer closureId = closureId(closeShift(operator, "{\"cashCounted\": 0}"));
+
+            assertThat(jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'SHIFT_CLOSED' AND entity_type = 'SHIFT_CLOSURE'"
+                            + " AND entity_id = ? AND actor_email = ?",
+                    Integer.class, closureId.toString(), operatorEmail)).isEqualTo(1);
+        }
+
+        @Test
+        void theClosingCanBeHandedInAsPdfOrExcel() throws Exception {
+            aMorningShift();
+            Integer closureId = closureId(closeShift(operator, "{\"cashCounted\": 2500}"));
+
+            MvcResult pdf = mvc.perform(get("/shifts/closures/{id}/export", closureId).param("format", "pdf")
+                            .header("Authorization", operator))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            assertThat(pdf.getResponse().getHeader("Content-Disposition"))
+                    .contains("cierre-turno_%d_2026-12-09.pdf".formatted(closureId));
+            PdfReader reader = new PdfReader(pdf.getResponse().getContentAsByteArray());
+            String text = new PdfTextExtractor(reader).getTextFromPage(1);
+            reader.close();
+            assertThat(text).contains("Cierre de turno").contains("Efectivo esperado").contains("$ 3.000")
+                    .contains("$ -500");
+
+            MvcResult excel = mvc.perform(get("/shifts/closures/{id}/export", closureId).param("format", "xlsx")
+                            .header("Authorization", operator))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            try (XSSFWorkbook workbook = new XSSFWorkbook(
+                    new ByteArrayInputStream(excel.getResponse().getContentAsByteArray()))) {
+                assertThat(workbook.getSheet("Movimientos").getLastRowNum()).isEqualTo(5);
+            }
+        }
+
+        @Test
+        void theCashAndNotesAreChecked() throws Exception {
+            enter("ABC123");
+
+            closeShift(operator, "{\"cashCounted\": -1}")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.cashCounted").value("El efectivo contado no puede ser negativo"));
+            closeShift(operator, "{\"notes\": \"%s\"}".formatted("x".repeat(501)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.notes").exists());
+        }
+
+        @Test
+        void requiresAuthentication() throws Exception {
+            mvc.perform(get("/shifts/current")).andExpect(status().isUnauthorized());
+            mvc.perform(post("/shifts/current/close")).andExpect(status().isUnauthorized());
         }
     }
 

@@ -45,6 +45,13 @@ public final class ApiRoutes {
 
     public static final String AUDIT_LOG = "/audit-log";
 
+    public static final String SHIFTS = "/shifts";
+    public static final String SHIFTS_CURRENT = "/current";
+    public static final String SHIFTS_CURRENT_CLOSE = "/current/close";
+    public static final String SHIFT_CLOSURES = "/closures";
+    public static final String SHIFT_CLOSURE_BY_ID = "/closures/{closureId}";
+    public static final String SHIFT_CLOSURE_EXPORT = "/closures/{closureId}/export";
+
     public static final String REPORTS = "/reports";
     public static final String REPORTS_INCOME = "/income";
     public static final String REPORTS_VEHICLES = "/vehicles";

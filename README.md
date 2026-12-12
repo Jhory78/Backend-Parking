@@ -11,6 +11,7 @@ configuración de despliegue:
 - [Parking/docs/API-COBROS.md](Parking/docs/API-COBROS.md): API de tarifas, cobro y pago.
 - [Parking/docs/API-PAGOS.md](Parking/docs/API-PAGOS.md): API de comprobantes, anulación de pagos y cancelación de ingresos.
 - [Parking/docs/API-REPORTES.md](Parking/docs/API-REPORTES.md): API de reportes de ingresos, vehículos atendidos y ocupación, y su exportación a PDF y Excel.
+- [Parking/docs/API-TURNOS.md](Parking/docs/API-TURNOS.md): API de cierre de turno.
 
 ## Inicio rápido
 

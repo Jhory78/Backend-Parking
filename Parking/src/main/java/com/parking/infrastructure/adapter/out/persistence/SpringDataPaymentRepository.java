@@ -19,4 +19,8 @@ interface SpringDataPaymentRepository extends JpaRepository<Payment, Long> {
 
     @Query("SELECT p FROM Payment p JOIN FETCH p.entry WHERE p.paidAt >= :from AND p.paidAt < :to ORDER BY p.paidAt, p.id")
     List<Payment> findPaidBetween(@Param("from") Instant from, @Param("to") Instant to);
+
+    @Query("SELECT p FROM Payment p WHERE p.registeredBy.id = :operatorId AND p.paidAt > :after AND p.paidAt <= :until")
+    List<Payment> findRegisteredBy(@Param("operatorId") Long operatorId, @Param("after") Instant after,
+                                   @Param("until") Instant until);
 }

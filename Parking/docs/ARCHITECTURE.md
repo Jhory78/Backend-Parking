@@ -144,6 +144,22 @@ Contrato para el frontend: [API-REPORTES.md](API-REPORTES.md).
   (Apache POI) escriben cualquier documento. Agregar un reporte solo pide su conversión; agregar un formato, un
   escritor.
 
+### Cierre de turno (Sprint 5, RF-53)
+
+Contrato para el frontend: [API-TURNOS.md](API-TURNOS.md). Migración V10.
+
+- **Sin "abrir turno":** el turno activo de un usuario son sus movimientos **después de su cierre anterior y hasta
+  ahora** (`(anterior, ahora]`); el primero empieza en su primer movimiento. Así ningún movimiento queda fuera de un
+  turno ni cuenta en dos.
+- Movimientos: ingresos (`registered_by_id`), salidas (`exit_registered_by_id`, nueva en V10: `registerExit` recibe
+  ahora el operario) y pagos (`payments.registered_by_id`).
+- `ShiftSummary` (en `com.parking.domain.shift`) calcula el turno; `ShiftClosure` (tabla `shift_closures`) guarda
+  **una foto de los totales** al cerrar, con el efectivo contado y las observaciones. El detalle de un cierre se
+  vuelve a leer, así que un pago anulado después aparece anulado sin cambiar los totales.
+- `UNIQUE (operator_id, started_at)` impide cerrar el mismo turno dos veces a la vez (409).
+- El cierre se exporta a PDF y Excel con las mismas piezas que los reportes (`ReportDocuments.shiftClosure` y
+  `ReportFileResponder`).
+
 ### Pagos: comprobante, anulación y liberación de la plaza (Sprint 5)
 
 Contrato para el frontend: [API-PAGOS.md](API-PAGOS.md). Migraciones V8 (SQL) y V9 (Java).
@@ -249,7 +265,7 @@ La carpeta `src/test` replica los paquetes de `src/main`.
 | Arquitectura | `HexagonalArchitectureTest` (9 reglas de dependencias) | ms |
 | Dominio | `domain/entity/*Test` (incluye `LicensePlateTest`: normalización, formatos y corrección del OCR; `TariffTest`: reglas del cobro) | ms |
 | Casos de uso | `application/usecase/UserServiceTest`, `AuthServiceTest` (adaptadores en memoria, sin Spring; incluyen lo que se audita) | ms |
-| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `SprintFourAcceptanceTest` (RF-25..30, reloj simulado con `@MockitoBean Clock`), `SprintFiveAcceptanceTest` (RF-31..39, RF-46..52 y cancelación de ingresos; lee los PDF y Excel generados; restaura la tarifa en `@AfterEach`), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
+| Aceptación | `SprintOneAcceptanceTest` (RF-40..45), `SprintTwoAcceptanceTest` (RF-16..22), `SprintThreeAcceptanceTest` (RF-01..11, OCR simulado con `@MockitoBean`, incluye una prueba de concurrencia), `SprintFourAcceptanceTest` (RF-25..30, reloj simulado con `@MockitoBean Clock`), `SprintFiveAcceptanceTest` (RF-31..39, RF-46..53 y cancelación de ingresos; lee los PDF y Excel generados; restaura la tarifa en `@AfterEach`), `BackupAcceptanceTest` (RF-54, RF-55), `AuditLogAcceptanceTest`: API real con MockMvc | s |
 | Migraciones | `infrastructure/adapter/out/persistence/UsersSchemaMigrationTest`, `VehicleEntriesSchemaMigrationTest` | s |
 
 > En Windows, si `mvn clean` no logra borrar `target/` (la extensión Java de VS Code bloquea archivos),

@@ -47,6 +47,11 @@ public class PaymentPersistenceAdapter implements PaymentRepositoryPort {
     }
 
     @Override
+    public List<Payment> findRegisteredBy(Long operatorId, Instant after, Instant until) {
+        return springDataRepository.findRegisteredBy(operatorId, after, until);
+    }
+
+    @Override
     public List<Payment> findValidByEntryIds(Collection<Long> entryIds) {
         return entryIds.isEmpty() ? List.of() : springDataRepository.findValidByEntryIdIn(entryIds);
     }

@@ -84,6 +84,18 @@ public class VehicleEntryPersistenceAdapter implements VehicleEntryRepositoryPor
         return springDataRepository.findParkedBetween(from, to, EntryStatus.CANCELLED);
     }
 
+    @Override
+    public List<VehicleEntry> findRegisteredBy(Long operatorId, Instant after, Instant until) {
+        return springDataRepository.findAllByRegisteredByIdAndEntryTimeGreaterThanAndEntryTimeLessThanEqual(
+                operatorId, after, until);
+    }
+
+    @Override
+    public List<VehicleEntry> findExitsRegisteredBy(Long operatorId, Instant after, Instant until) {
+        return springDataRepository.findAllByExitRegisteredByIdAndExitTimeGreaterThanAndExitTimeLessThanEqual(
+                operatorId, after, until);
+    }
+
     /** Built per query because PostgreSQL cannot type a NULL parameter in "(:from IS NULL OR ...)". */
     private static Specification<VehicleEntry> matching(EntryHistoryQuery query) {
         return (root, criteriaQuery, builder) -> {

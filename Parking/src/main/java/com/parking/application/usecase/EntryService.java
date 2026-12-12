@@ -123,13 +123,14 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
 
     @Override
     @Transactional
-    public VehicleEntry registerExit(String rawPlate) {
+    public VehicleEntry registerExit(String rawPlate, Long operatorId) {
         LicensePlate plate = LicensePlate.of(rawPlate);
         VehicleEntry entry = entryRepository.findActiveByPlate(plate.value())
                 .orElseThrow(() -> new ActiveEntryNotFoundException(plate.value()));
 
         EntryStatus oldStatus = entry.getStatus();
-        entry.close(now(), tariffRepository.load());
+        User operator = userRepository.findById(operatorId).orElseThrow(UserNotFoundException::new);
+        entry.close(now(), tariffRepository.load(), operator);
         VehicleEntry closedEntry = entryRepository.save(entry);
         // RF-34: the space is freed when the charge is paid
         spaceAllocation.awaitPayment(closedEntry);

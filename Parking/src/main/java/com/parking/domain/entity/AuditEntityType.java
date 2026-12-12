@@ -12,5 +12,7 @@ public enum AuditEntityType {
     /** Rates, night range and minimum charge; entityId says which part (e.g. CAR, NIGHT_RANGE). */
     TARIFF,
     /** entityId is the date, YYYY-MM-DD. */
-    HOLIDAY
+    HOLIDAY,
+    /** RF-53: entityId is the id of the closing. */
+    SHIFT_CLOSURE
 }

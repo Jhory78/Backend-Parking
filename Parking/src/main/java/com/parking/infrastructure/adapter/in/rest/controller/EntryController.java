@@ -69,8 +69,9 @@ public class EntryController {
 
     /** Closes the active entry of the plate and calculates its charge; the space is freed when it is paid (RF-34). */
     @PostMapping(ApiRoutes.ENTRIES_EXIT)
-    public EntryResponse registerExit(@Valid @RequestBody RegisterExitRequest request) {
-        return mapper.toResponse(registerExitUseCase.registerExit(request.plate()));
+    public EntryResponse registerExit(@Valid @RequestBody RegisterExitRequest request,
+                                      @AuthenticationPrincipal(expression = "id") Long currentUserId) {
+        return mapper.toResponse(registerExitUseCase.registerExit(request.plate(), currentUserId));
     }
 
     /**

@@ -2,10 +2,13 @@ package com.parking.infrastructure.adapter.in.rest.export;
 
 import com.parking.domain.entity.PaymentMethod;
 import com.parking.domain.entity.PaymentStatus;
+import com.parking.domain.entity.ShiftClosure;
 import com.parking.domain.entity.VehicleType;
 import com.parking.domain.report.IncomeReport;
 import com.parking.domain.report.OccupancyReport;
 import com.parking.domain.report.VehiclesReport;
+import com.parking.domain.shift.ShiftClosureDetail;
+import com.parking.domain.shift.ShiftSummary;
 import org.springframework.stereotype.Component;
 
 import java.time.DayOfWeek;
@@ -28,7 +31,10 @@ import static com.parking.infrastructure.adapter.in.rest.export.ReportCell.money
 import static com.parking.infrastructure.adapter.in.rest.export.ReportCell.percent;
 import static com.parking.infrastructure.adapter.in.rest.export.ReportCell.text;
 
-/** Turns each report (RF-48 to RF-50) into the document that is exported (RF-51, RF-52), in Spanish. */
+/**
+ * Turns each report (RF-48 to RF-50) and each shift closing (RF-53) into the document that is exported
+ * (RF-51, RF-52), in Spanish.
+ */
 @Component
 public class ReportDocuments {
 
@@ -181,6 +187,63 @@ public class ReportDocuments {
                         new ReportDocument.Table("Ocupación por día",
                                 List.of("Día", "Llegadas", "Ocupación promedio", "Máx. simultáneos", "Hora pico"),
                                 dayRows)));
+    }
+
+    // ── RF-53 ───────────────────────────────────────────────────────
+
+    public ReportDocument shiftClosure(ShiftClosureDetail detail) {
+        ShiftClosure closure = detail.closure();
+        ShiftSummary summary = detail.summary();
+        ZoneId zone = ZoneId.of(detail.timeZone());
+
+        List<ReportDocument.SummaryItem> items = new ArrayList<>(List.of(
+                new ReportDocument.SummaryItem("Operario", text(closure.getOperator().getName())),
+                new ReportDocument.SummaryItem("Inicio del turno", dateTime(local(closure.getStartedAt(), zone))),
+                new ReportDocument.SummaryItem("Cierre", dateTime(local(closure.getClosedAt(), zone))),
+                new ReportDocument.SummaryItem("Ingresos registrados", integer(closure.getEntries())),
+                new ReportDocument.SummaryItem("Salidas registradas", integer(closure.getExits())),
+                new ReportDocument.SummaryItem("Ingresos cancelados", integer(closure.getCancelledEntries())),
+                new ReportDocument.SummaryItem("Pagos cobrados", integer(closure.getPayments())),
+                new ReportDocument.SummaryItem("Total cobrado", money(closure.getTotalAmount())),
+                new ReportDocument.SummaryItem("Efectivo esperado", money(closure.getCashAmount())),
+                new ReportDocument.SummaryItem("Efectivo contado", money(closure.getCashCounted())),
+                new ReportDocument.SummaryItem("Diferencia de efectivo", money(closure.cashDifference())),
+                new ReportDocument.SummaryItem("Pagos anulados (no suman)", money(closure.getVoidedAmount()))));
+        if (closure.getNotes() != null) {
+            items.add(new ReportDocument.SummaryItem("Observaciones", text(closure.getNotes())));
+        }
+
+        List<List<ReportCell>> methodRows = List.of(
+                List.of(text(PAYMENT_METHODS.get(PaymentMethod.CASH)), money(closure.getCashAmount())),
+                List.of(text(PAYMENT_METHODS.get(PaymentMethod.CARD)), money(closure.getCardAmount())),
+                List.of(text(PAYMENT_METHODS.get(PaymentMethod.TRANSFER)), money(closure.getTransferAmount())));
+        List<List<ReportCell>> movementRows = summary.movements().stream()
+                .map(movement -> List.of(dateTime(local(movement.at(), zone)),
+                        text(movement.type() == ShiftSummary.MovementType.ENTRY
+                                ? (movement.cancelled() ? "Ingreso (cancelado)" : "Ingreso") : "Salida"),
+                        text(movement.plate()), text(VEHICLE_TYPES.get(movement.vehicleType())), text(movement.space()),
+                        money(movement.amountCharged())))
+                .toList();
+        List<List<ReportCell>> paymentRows = summary.payments().stream()
+                .map(payment -> List.of(dateTime(local(payment.paidAt(), zone)), text(payment.plate()),
+                        text(PAYMENT_METHODS.get(payment.method())), money(payment.amount()),
+                        text(payment.voided() ? "Anulado" : "Válido")))
+                .toList();
+
+        String day = DAY.format(local(closure.getClosedAt(), zone));
+        return new ReportDocument("Cierre de turno", "cierre-turno_%d_%s".formatted(closure.getId(),
+                local(closure.getClosedAt(), zone).toLocalDate()),
+                "Turno de %s · del %s al %s".formatted(closure.getOperator().getName(),
+                        DAY_TIME.format(local(closure.getStartedAt(), zone)),
+                        DAY_TIME.format(local(closure.getClosedAt(), zone))),
+                "Cierre N.° %d del %s (%s)".formatted(closure.getId(), day, detail.timeZone()), items,
+                List.of(
+                        new ReportDocument.Table("Cobros por forma de pago", List.of("Forma de pago", "Monto"),
+                                methodRows, List.of(text("Total"), money(closure.getTotalAmount()))),
+                        new ReportDocument.Table("Movimientos",
+                                List.of("Hora", "Movimiento", "Placa", "Tipo", "Plaza", "Cobro"), movementRows),
+                        new ReportDocument.Table("Pagos",
+                                List.of("Hora", "Placa", "Forma de pago", "Monto", "Estado"), paymentRows)));
     }
 
     // ── Helpers ─────────────────────────────────────────────────────

@@ -68,6 +68,11 @@ public class VehicleEntry {
     private User registeredBy;
 
     /** RF-28: calculated at the exit. Null while inside, and in the entries closed before rates existed. */
+    /** RF-53: who registered the exit; null while inside, when cancelled, and in exits older than Sprint 5. */
+    @ManyToOne
+    @JoinColumn(name = "exit_registered_by_id")
+    private User exitRegisteredBy;
+
     @Embedded
     private Charge charge;
 
@@ -91,6 +96,11 @@ public class VehicleEntry {
 
     /** The vehicle leaves (RF-25), and the stay is charged with the tariff in force (RF-26 to RF-28). */
     public void close(Instant exitTime, Tariff tariff) {
+        close(exitTime, tariff, null);
+    }
+
+    /** @param operator who registers the exit (RF-53); null when unknown. */
+    public void close(Instant exitTime, Tariff tariff, User operator) {
         if (!isActive()) {
             throw new IllegalStateException("Entry %d is already closed".formatted(id));
         }
@@ -101,6 +111,7 @@ public class VehicleEntry {
         this.exitTime = exitTime;
         this.status = EntryStatus.CLOSED;
         this.activePlate = null;
+        this.exitRegisteredBy = operator;
     }
 
     /**

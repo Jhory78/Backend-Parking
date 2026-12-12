@@ -22,5 +22,7 @@ public enum AuditAction {
     HOLIDAY_REMOVED,
     BACKUP_CREATED,
     BACKUP_DOWNLOADED,
-    BACKUP_RESTORED
+    BACKUP_RESTORED,
+    /** RF-53 */
+    SHIFT_CLOSED
 }

@@ -8,5 +8,5 @@ import com.parking.domain.entity.VehicleEntry;
  */
 public interface RegisterExitUseCase {
 
-    VehicleEntry registerExit(String plate);
+    VehicleEntry registerExit(String plate, Long operatorId);
 }

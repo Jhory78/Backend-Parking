@@ -24,4 +24,7 @@ public interface PaymentRepositoryPort {
 
     /** RF-48: payments with {@code from <= paidAt < to}, voided ones included, oldest first; with their entry. */
     List<Payment> findPaidBetween(Instant from, Instant to);
+
+    /** RF-53: payments the operator registered with {@code after < paidAt <= until}, voided ones included. */
+    List<Payment> findRegisteredBy(Long operatorId, Instant after, Instant until);
 }
