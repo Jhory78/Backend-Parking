@@ -27,7 +27,7 @@ POST /entries/exit ──► muestra charge (resumen, RF-29) ──► el usuari
 | Prioridad: festivo, luego nocturna, luego normal | Sale un 25 de diciembre a las 21:00 → festiva |
 | Si el resultado es menor que la tarifa mínima, se cobra la mínima | Moto 20 min: 1 × 1.200 < 1.500 → 1.500 |
 
-Valores iniciales (los configurará el administrador en el Sprint 5):
+Valores iniciales (el administrador los cambia desde el Sprint 5: ver [Configurar la tarifa](#configurar-la-tarifa-rf-35-a-rf-39-sprint-5)):
 
 | | Normal | Nocturna (19:00 a 06:00) | Festiva |
 |---|---|---|---|
@@ -65,6 +65,45 @@ Tarifa mínima: 1.500. Festivos: los de Colombia de 2026 y 2027.
 | `nightStart`, `nightEnd` | Horario nocturno en hora local; `nightEnd` es exclusivo y puede ser menor que `nightStart` (cruza la medianoche) |
 | `applicableNow` | Tarifa que pagaría un vehículo que sale **ahora**: `STANDARD`, `NIGHT` o `HOLIDAY` |
 | `upcomingHolidays` | Festivos desde hoy, en orden |
+
+---
+
+## Configurar la tarifa (RF-35 a RF-39, Sprint 5)
+
+**Solo `ADMIN`** (403 para operarios). Todas las respuestas son **200 con el `TariffResponse` completo**, ya
+actualizado (como `GET /rates`), salvo crear un festivo, que responde 201.
+
+- Los cambios se aplican a las salidas desde ese momento. **Los cobros ya calculados no cambian**: el cobro se
+  guarda con la salida.
+- Cada cambio queda en la auditoría con los valores de antes y de después (solo los que cambiaron):
+  `RATES_UPDATED`, `NIGHT_RANGE_UPDATED`, `MINIMUM_CHARGE_UPDATED` (`entityType: TARIFF`), `HOLIDAY_ADDED` y
+  `HOLIDAY_REMOVED` (`entityType: HOLIDAY`, `entityId` es la fecha).
+
+| Endpoint | RF | Body |
+|---|---|---|
+| `PUT /rates/CAR` | RF-35 | `{ "standard": 3000, "night": 3500, "holiday": 4000 }` |
+| `PUT /rates/MOTORCYCLE` | RF-36 | igual |
+| `PUT /rates/night-range` | RF-37 | `{ "nightStart": "19:00", "nightEnd": "06:00" }` |
+| `PUT /rates/minimum-charge` | RF-39 | `{ "minimumCharge": 1500 }` |
+| `POST /rates/holidays` | RF-38 | `{ "date": "2027-01-01", "name": "Año Nuevo" }` |
+| `DELETE /rates/holidays/{date}` | RF-38 | — (`date`: `YYYY-MM-DD`) |
+
+El valor de la tarifa nocturna (RF-37) y de la festiva (RF-38) de cada tipo se cambia con `PUT /rates/{tipo}`; el
+rango de horas, con `night-range`; las fechas, con `holidays`. `upcomingHolidays` de `GET /rates` trae **todos** los
+festivos desde hoy, así que sirve para listar los que se pueden borrar.
+
+**Errores**
+
+| Código | `fieldErrors` / `message` | Cuándo |
+|---|---|---|
+| 400 | `standard` / `night` / `holiday`: `La tarifa normal es obligatoria`, `... no puede ser negativa`, `... no puede superar $1.000.000` | Valor faltante, negativo o mayor que 1.000.000 |
+| 400 | `nightStart` / `nightEnd`: `Usa el formato HH:mm, por ejemplo 19:00` | Hora mal escrita |
+| 400 | `nightEnd`: `El horario nocturno debe terminar a una hora distinta de la de inicio` | Inicio y fin iguales |
+| 400 | `minimumCharge`: `La tarifa mínima es obligatoria`, `... no puede ser negativa`, `... no puede superar $1.000.000` | |
+| 400 | `date`: `La fecha es obligatoria`; `name`: `El nombre es obligatorio` | |
+| 400 | `Valor inválido para el parámetro 'vehicleType'` | Tipo distinto de `CAR` o `MOTORCYCLE` |
+| 404 | `La fecha no está configurada como festivo` | `DELETE` de una fecha que no es festivo |
+| 409 | `El 2027-01-01 ya está configurado como festivo` | `POST` de una fecha repetida |
 
 ---
 

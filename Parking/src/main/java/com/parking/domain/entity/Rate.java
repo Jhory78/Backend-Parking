@@ -37,13 +37,18 @@ public class Rate {
     private long hourlyRate;
 
     public static Rate of(VehicleType vehicleType, RateType rateType, long hourlyRate) {
-        if (hourlyRate < 0) {
-            throw new IllegalArgumentException("A rate cannot be negative");
-        }
         Rate rate = new Rate();
         rate.vehicleType = vehicleType;
         rate.rateType = rateType;
-        rate.hourlyRate = hourlyRate;
+        rate.changeHourlyRate(hourlyRate);
         return rate;
+    }
+
+    /** RF-35 to RF-38: applies to the exits from now on; charges already calculated keep their rate. */
+    public void changeHourlyRate(long hourlyRate) {
+        if (hourlyRate < 0) {
+            throw new IllegalArgumentException("A rate cannot be negative");
+        }
+        this.hourlyRate = hourlyRate;
     }
 }

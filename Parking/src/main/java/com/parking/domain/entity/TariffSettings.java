@@ -1,5 +1,6 @@
 package com.parking.domain.entity;
 
+import com.parking.domain.exception.FieldValidationException;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -41,16 +42,33 @@ public class TariffSettings {
     private String timeZone;
 
     public static TariffSettings of(LocalTime nightStart, LocalTime nightEnd, long minimumCharge, ZoneId zone) {
+        TariffSettings settings = new TariffSettings();
+        settings.id = SINGLE_ROW_ID;
+        settings.changeNightRange(nightStart, nightEnd);
+        settings.changeMinimumCharge(minimumCharge);
+        settings.timeZone = zone.getId();
+        return settings;
+    }
+
+    /**
+     * RF-37: the night range, in local time. It may cross midnight (19:00 to 06:00).
+     *
+     * @throws FieldValidationException when it starts and ends at the same time.
+     */
+    public void changeNightRange(LocalTime nightStart, LocalTime nightEnd) {
+        if (nightStart.equals(nightEnd)) {
+            throw new FieldValidationException("nightEnd", "El horario nocturno debe terminar a una hora distinta de la de inicio");
+        }
+        this.nightStart = nightStart;
+        this.nightEnd = nightEnd;
+    }
+
+    /** RF-39: the least a stay is charged, whatever its duration. */
+    public void changeMinimumCharge(long minimumCharge) {
         if (minimumCharge < 0) {
             throw new IllegalArgumentException("The minimum charge cannot be negative");
         }
-        TariffSettings settings = new TariffSettings();
-        settings.id = SINGLE_ROW_ID;
-        settings.nightStart = nightStart;
-        settings.nightEnd = nightEnd;
-        settings.minimumCharge = minimumCharge;
-        settings.timeZone = zone.getId();
-        return settings;
+        this.minimumCharge = minimumCharge;
     }
 
     public ZoneId zone() {

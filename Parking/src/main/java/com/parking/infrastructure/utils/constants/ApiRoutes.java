@@ -31,6 +31,11 @@ public final class ApiRoutes {
     public static final String BACKUP_RESTORE = "/{fileName}/restore";
 
     public static final String RATES = "/rates";
+    public static final String RATES_BY_VEHICLE_TYPE = "/{vehicleType}";
+    public static final String RATES_NIGHT_RANGE = "/night-range";
+    public static final String RATES_MINIMUM_CHARGE = "/minimum-charge";
+    public static final String RATES_HOLIDAYS = "/holidays";
+    public static final String RATES_HOLIDAY_BY_DATE = "/holidays/{date}";
 
     public static final String PAYMENTS = "/payments";
     public static final String PAYMENT_BY_ID = "/{paymentId}";

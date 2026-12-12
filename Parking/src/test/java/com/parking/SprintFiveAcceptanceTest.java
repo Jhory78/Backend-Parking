@@ -2,6 +2,7 @@ package com.parking;
 
 import com.jayway.jsonpath.JsonPath;
 import com.parking.application.port.in.SynchronizeEntryBarrierUseCase;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -27,15 +28,20 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.BDDMockito.given;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.empty;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Acceptance tests for the Sprint 5 payment stories (RF-31 to RF-34) and for cancelling a mistaken entry.
+ * Acceptance tests for the Sprint 5 payment stories (RF-31 to RF-34), cancelling a mistaken entry and
+ * configuring the tariff (RF-35 to RF-39).
  * <p>
  * Same set-up as {@link SprintFourAcceptanceTest}: mocked clock and the rates of the V7 migration.
  * A car that stays from 08:00 to 10:05 pays 3 hours at 3 000 = 9 000.
@@ -81,6 +87,17 @@ class SprintFiveAcceptanceTest {
                                 .formatted(operatorEmail)))
                 .andExpect(status().isCreated());
         operator = bearer(operatorEmail, "Operator123");
+    }
+
+    /** The tariff is shared with the other test classes: it goes back to the values of the V7 migration. */
+    @AfterEach
+    void restoreTariff() {
+        jdbc.update("UPDATE rates SET hourly_rate = CASE rate_type WHEN 'STANDARD' THEN 3000 WHEN 'NIGHT' THEN 3500"
+                + " ELSE 4000 END WHERE vehicle_type = 'CAR'");
+        jdbc.update("UPDATE rates SET hourly_rate = CASE rate_type WHEN 'STANDARD' THEN 1200 WHEN 'NIGHT' THEN 1500"
+                + " ELSE 1800 END WHERE vehicle_type = 'MOTORCYCLE'");
+        jdbc.update("UPDATE tariff_settings SET night_start = '19:00:00', night_end = '06:00:00', minimum_charge = 1500");
+        jdbc.update("DELETE FROM holidays WHERE holiday_date IN ('2026-12-10', '2030-05-20')");
     }
 
     // ── Helpers ─────────────────────────────────────────────────────
@@ -467,6 +484,233 @@ class SprintFiveAcceptanceTest {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"status\": \"AVAILABLE\"}"))
                     .andExpect(status().isConflict());
+        }
+    }
+
+    // ── RF-35 to RF-39: configuring the tariff ──────────────────────
+
+    private ResultActions putRates(String path, String json, String bearer) throws Exception {
+        return mvc.perform(put("/rates/" + path)
+                .header("Authorization", bearer)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json));
+    }
+
+    private ResultActions addHoliday(String date, String name) throws Exception {
+        return mvc.perform(post("/rates/holidays")
+                .header("Authorization", admin)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"date\": \"%s\", \"name\": \"%s\"}".formatted(date, name)));
+    }
+
+    private ResultActions lastAudit(String action) throws Exception {
+        return mvc.perform(get("/audit-log?action=" + action).header("Authorization", admin));
+    }
+
+    @Nested
+    class RF35_RF36_VehicleRates {
+
+        @Test
+        void administratorChangesTheCarRates() throws Exception {
+            putRates("CAR", "{\"standard\": 4000, \"night\": 4500, \"holiday\": 5000}", admin)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.rates[0].vehicleType").value("CAR"))
+                    .andExpect(jsonPath("$.rates[0].standard").value(4000))
+                    .andExpect(jsonPath("$.rates[0].night").value(4500))
+                    .andExpect(jsonPath("$.rates[0].holiday").value(5000))
+                    .andExpect(jsonPath("$.rates[1].standard").value(1200));
+
+            // 08:00 to 10:05: 3 hours at the new rate
+            parkedCarThatLeft();
+            history("ABC123").andExpect(jsonPath("$.content[0].charge.amount").value(12000));
+        }
+
+        @Test
+        void administratorChangesTheMotorcycleRates() throws Exception {
+            putRates("MOTORCYCLE", "{\"standard\": 1300, \"night\": 1600, \"holiday\": 1900}", admin)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.rates[0].standard").value(3000))
+                    .andExpect(jsonPath("$.rates[1].standard").value(1300))
+                    .andExpect(jsonPath("$.rates[1].night").value(1600))
+                    .andExpect(jsonPath("$.rates[1].holiday").value(1900));
+        }
+
+        @Test
+        void chargesAlreadyCalculatedKeepTheirRate() throws Exception {
+            Integer entryId = parkedCarThatLeft();
+            putRates("CAR", "{\"standard\": 4000, \"night\": 4500, \"holiday\": 5000}", admin)
+                    .andExpect(status().isOk());
+
+            history("ABC123").andExpect(jsonPath("$.content[0].charge.amount").value(9000));
+            pay(entryId, "CASH").andExpect(jsonPath("$.amount").value(9000));
+        }
+
+        @Test
+        void theChangeIsAuditedWithTheOldAndNewValues() throws Exception {
+            putRates("CAR", "{\"standard\": 4000, \"night\": 3500, \"holiday\": 5000}", admin)
+                    .andExpect(status().isOk());
+
+            lastAudit("RATES_UPDATED")
+                    .andExpect(jsonPath("$.content[0].actorEmail").value("admin@parking.com"))
+                    .andExpect(jsonPath("$.content[0].entityType").value("TARIFF"))
+                    .andExpect(jsonPath("$.content[0].entityId").value("CAR"))
+                    .andExpect(jsonPath("$.content[0].oldValue").value("standard=3000; holiday=4000"))
+                    .andExpect(jsonPath("$.content[0].newValue").value("standard=4000; holiday=5000"));
+        }
+
+        @Test
+        void everyRateIsRequiredAndCannotBeNegative() throws Exception {
+            putRates("CAR", "{\"standard\": -1, \"holiday\": 5000}", admin)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.standard").value("La tarifa normal no puede ser negativa"))
+                    .andExpect(jsonPath("$.fieldErrors.night").value("La tarifa nocturna es obligatoria"));
+        }
+
+        @Test
+        void unknownVehicleTypeIsRejected() throws Exception {
+            putRates("BUS", "{\"standard\": 1, \"night\": 1, \"holiday\": 1}", admin)
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void onlyAdministratorsConfigureTheTariff() throws Exception {
+            putRates("CAR", "{\"standard\": 1, \"night\": 1, \"holiday\": 1}", operator)
+                    .andExpect(status().isForbidden());
+            putRates("night-range", "{\"nightStart\": \"20:00\", \"nightEnd\": \"05:00\"}", operator)
+                    .andExpect(status().isForbidden());
+            putRates("minimum-charge", "{\"minimumCharge\": 1}", operator).andExpect(status().isForbidden());
+            mvc.perform(delete("/rates/holidays/2026-12-25").header("Authorization", operator))
+                    .andExpect(status().isForbidden());
+        }
+    }
+
+    @Nested
+    class RF37_NightRange {
+
+        @Test
+        void administratorChangesTheNightRange() throws Exception {
+            at("2026-12-09T19:30:00");
+            mvc.perform(get("/rates").header("Authorization", operator))
+                    .andExpect(jsonPath("$.applicableNow").value("NIGHT"));
+
+            putRates("night-range", "{\"nightStart\": \"20:00\", \"nightEnd\": \"05:00\"}", admin)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.nightStart").value("20:00"))
+                    .andExpect(jsonPath("$.nightEnd").value("05:00"))
+                    .andExpect(jsonPath("$.applicableNow").value("STANDARD"));
+
+            lastAudit("NIGHT_RANGE_UPDATED")
+                    .andExpect(jsonPath("$.content[0].oldValue").value("nightStart=19:00; nightEnd=06:00"))
+                    .andExpect(jsonPath("$.content[0].newValue").value("nightStart=20:00; nightEnd=05:00"));
+        }
+
+        @Test
+        void hoursMustBeValidAndDifferent() throws Exception {
+            putRates("night-range", "{\"nightStart\": \"25:00\", \"nightEnd\": \"\"}", admin)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.nightStart").value("Usa el formato HH:mm, por ejemplo 19:00"))
+                    .andExpect(jsonPath("$.fieldErrors.nightEnd").exists());
+
+            putRates("night-range", "{\"nightStart\": \"20:00\", \"nightEnd\": \"20:00\"}", admin)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.nightEnd")
+                            .value("El horario nocturno debe terminar a una hora distinta de la de inicio"));
+        }
+    }
+
+    @Nested
+    class RF38_Holidays {
+
+        @Test
+        void aNewHolidayAppliesTheHolidayRate() throws Exception {
+            addHoliday("2026-12-10", "Festivo de prueba")
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.upcomingHolidays[0].date").value("2026-12-10"))
+                    .andExpect(jsonPath("$.upcomingHolidays[0].name").value("Festivo de prueba"));
+
+            at("2026-12-10T08:00:00");
+            enter("ABC123");
+            at("2026-12-10T09:30:00");
+            exit("ABC123")
+                    .andExpect(jsonPath("$.charge.rateType").value("HOLIDAY"))
+                    .andExpect(jsonPath("$.charge.amount").value(8000));
+        }
+
+        @Test
+        void aDateIsAHolidayOnce() throws Exception {
+            addHoliday("2030-05-20", "Festivo de prueba").andExpect(status().isCreated());
+
+            addHoliday("2030-05-20", "Otro nombre")
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value("El 2030-05-20 ya está configurado como festivo"));
+        }
+
+        @Test
+        void aHolidayCanBeRemoved() throws Exception {
+            addHoliday("2030-05-20", "Festivo de prueba").andExpect(status().isCreated());
+
+            mvc.perform(delete("/rates/holidays/2030-05-20").header("Authorization", admin))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.upcomingHolidays[?(@.date == '2030-05-20')]", empty()));
+            mvc.perform(delete("/rates/holidays/2030-05-20").header("Authorization", admin))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.message").value("La fecha no está configurada como festivo"));
+
+            lastAudit("HOLIDAY_REMOVED")
+                    .andExpect(jsonPath("$.content[0].entityType").value("HOLIDAY"))
+                    .andExpect(jsonPath("$.content[0].entityId").value("2030-05-20"))
+                    .andExpect(jsonPath("$.content[0].oldValue").value("date=2030-05-20; name=Festivo de prueba"));
+        }
+
+        @Test
+        void dateAndNameAreRequired() throws Exception {
+            mvc.perform(post("/rates/holidays")
+                            .header("Authorization", admin)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\": \" \"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.date").value("La fecha es obligatoria"))
+                    .andExpect(jsonPath("$.fieldErrors.name").value("El nombre es obligatorio"));
+        }
+
+        @Test
+        void addingAHolidayIsAudited() throws Exception {
+            addHoliday("2030-05-20", "  Festivo de prueba  ").andExpect(status().isCreated());
+
+            lastAudit("HOLIDAY_ADDED")
+                    .andExpect(jsonPath("$.content[0].newValue").value("date=2030-05-20; name=Festivo de prueba"));
+            mvc.perform(get("/rates").header("Authorization", operator))
+                    .andExpect(jsonPath("$.upcomingHolidays[?(@.date == '2030-05-20')].name",
+                            contains("Festivo de prueba")));
+        }
+    }
+
+    @Nested
+    class RF39_MinimumCharge {
+
+        @Test
+        void administratorChangesTheMinimumCharge() throws Exception {
+            putRates("minimum-charge", "{\"minimumCharge\": 2000}", admin)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.minimumCharge").value(2000));
+
+            // A motorcycle for 20 minutes: 1 hour at 1 200, below the new minimum
+            enter("ABC12D");
+            at("2026-12-09T10:20:00");
+            exit("ABC12D")
+                    .andExpect(jsonPath("$.charge.minimumApplied").value(true))
+                    .andExpect(jsonPath("$.charge.amount").value(2000));
+
+            lastAudit("MINIMUM_CHARGE_UPDATED")
+                    .andExpect(jsonPath("$.content[0].oldValue").value("minimumCharge=1500"))
+                    .andExpect(jsonPath("$.content[0].newValue").value("minimumCharge=2000"));
+        }
+
+        @Test
+        void theMinimumChargeCannotBeNegative() throws Exception {
+            putRates("minimum-charge", "{\"minimumCharge\": -5}", admin)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.minimumCharge").value("La tarifa mínima no puede ser negativa"));
         }
     }
 

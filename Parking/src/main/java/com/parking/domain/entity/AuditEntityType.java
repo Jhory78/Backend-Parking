@@ -8,5 +8,9 @@ public enum AuditEntityType {
     PARKING_SPACE,
     VEHICLE_ENTRY,
     PAYMENT,
-    BACKUP
+    BACKUP,
+    /** Rates, night range and minimum charge; entityId says which part (e.g. CAR, NIGHT_RANGE). */
+    TARIFF,
+    /** entityId is the date, YYYY-MM-DD. */
+    HOLIDAY
 }
