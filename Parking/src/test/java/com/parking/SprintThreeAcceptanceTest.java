@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
@@ -41,6 +42,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.nullValue;
@@ -57,8 +59,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Acceptance tests for Sprint 3 user stories (RF-01 to RF-11): vehicle entry by
- * plate with automatic space assignment, plus the vehicle exit.
+ * Acceptance tests for the vehicle entry stories (RF-01 to RF-15) and the plate reading at the exit
+ * (RF-23, RF-24): vehicle entry by plate with automatic space assignment, plus the vehicle exit.
  * <p>
  * The OCR engine is mocked: no test calls the real service. Spaces come from the
  * V3 migration: C-01..C-20 for cars and M-01..M-10 for motorcycles.
@@ -813,6 +815,219 @@ class SprintThreeAcceptanceTest {
             registerExit("ABC123").andExpect(status().isOk());
 
             enter("ABC123").andExpect(jsonPath("$.status").value("ACTIVE"));
+        }
+    }
+
+    // ── RF-12 Block the entry of a plate that is already inside ─────
+
+    @Nested
+    class RF12_BlockEntryOfAnActivePlate {
+
+        @Test
+        void rejectedEntryStoresNothingAndTakesNoSpace() throws Exception {
+            enter("ABC123");
+
+            registerEntry("ABC123", null).andExpect(status().isConflict());
+
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM vehicle_entries WHERE plate = 'ABC123'", Integer.class))
+                    .isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM parking_spaces WHERE status = 'OCCUPIED'", Integer.class))
+                    .isEqualTo(1);
+        }
+
+        @Test
+        void theDatabaseAllowsOnlyOneActiveEntryPerPlate() throws Exception {
+            enter("ABC123");
+            Long spaceId = jdbc.queryForObject("SELECT id FROM parking_spaces WHERE code = 'C-02'", Long.class);
+
+            assertThatThrownBy(() -> jdbc.update("""
+                            INSERT INTO vehicle_entries (plate, vehicle_type, space_id, entry_time, status, active_plate)
+                            VALUES ('ABC123', 'CAR', ?, CURRENT_TIMESTAMP, 'ACTIVE', 'ABC123')
+                            """, spaceId))
+                    .isInstanceOf(DataIntegrityViolationException.class);
+        }
+    }
+
+    // ── RF-13 Tell the operator that the plate is duplicated ────────
+
+    @Nested
+    class RF13_NotifyDuplicatePlate {
+
+        @Test
+        void theEntryAnswersWithAClearMessage() throws Exception {
+            enter("ABC123");
+
+            registerEntry("ABC123", null)
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.status").value(409))
+                    .andExpect(jsonPath("$.message").value("El vehículo ABC123 ya se encuentra dentro"));
+        }
+
+        @Test
+        void theRecognitionWarnsBeforeTheEntryIsSent() throws Exception {
+            enter("ABC123");
+            ocrReads("ABC123", 0.95);
+
+            recognize(JPEG)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.plate").value("ABC123"))
+                    .andExpect(jsonPath("$.alreadyInside").value(true));
+        }
+
+        @Test
+        void aPlateThatIsNotInsideIsNotFlagged() throws Exception {
+            ocrReads("ABC123", 0.95);
+
+            recognize(JPEG).andExpect(jsonPath("$.alreadyInside").value(false));
+        }
+    }
+
+    // ── RF-14 Set the assigned space to occupied ────────────────────
+
+    @Nested
+    class RF14_SpaceBecomesOccupied {
+
+        @Test
+        void theAssignedSpaceIsOccupiedByThePlate() throws Exception {
+            enter("ABC123");
+
+            assertThat(jdbc.queryForMap("SELECT status, current_plate FROM parking_spaces WHERE code = 'C-01'"))
+                    .containsEntry("status", "OCCUPIED")
+                    .containsEntry("current_plate", "ABC123");
+            assertThat(jdbc.queryForObject("SELECT occupied_since FROM parking_spaces WHERE code = 'C-01'", Timestamp.class))
+                    .isNotNull();
+        }
+
+        @Test
+        void theOccupancyCountsTheNewVehicle() throws Exception {
+            getOccupancy().andExpect(jsonPath("$.occupiedSpaces").value(0));
+
+            enter("ABC123");
+            enter("ABC12D");
+
+            getOccupancy().andExpect(jsonPath("$.occupiedSpaces").value(2));
+        }
+
+        @Test
+        void anOccupiedSpaceIsNotAssignedAgain() throws Exception {
+            enter("ABC123").andExpect(jsonPath("$.space.code").value("C-01"));
+
+            enter("XYZ987").andExpect(jsonPath("$.space.code").value("C-02"));
+        }
+    }
+
+    // ── RF-15 Manual entry ──────────────────────────────────────────
+    // The plate is typed by the operator. The entry time is always the server's: typing it is not supported.
+
+    @Nested
+    class RF15_ManualEntry {
+
+        @Test
+        void theTypedPlateIsNormalizedAndStored() throws Exception {
+            registerEntry(" abc 123 ", null)
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.plate").value("ABC123"))
+                    .andExpect(jsonPath("$.vehicleType").value("CAR"));
+
+            then(plateRecognition).should(never()).read(any());
+        }
+
+        @Test
+        void theOperatorWhoTypedItIsRecorded() throws Exception {
+            String operator = createOperatorBearer();
+
+            mvc.perform(post("/entries")
+                            .header("Authorization", operator)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"plate\": \"ABC123\"}"))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.registeredBy.name").value("Operator"));
+        }
+
+        @Test
+        void theEntryTimeIsTheServerTime() throws Exception {
+            Instant before = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+
+            String entryTime = JsonPath.read(body(enter("ABC123")), "$.entryTime");
+
+            assertThat(Instant.parse(entryTime)).isBetween(before.minusSeconds(1), Instant.now().plusSeconds(1));
+        }
+
+        @Test
+        void anEmptyPlateIsRejected() throws Exception {
+            registerEntry("", null).andExpect(status().isBadRequest());
+        }
+    }
+
+    // ── RF-23 Capture the plate image at the exit ───────────────────
+    // The exit reuses POST /entries/recognize: the same image rules as RF-01, and nothing is registered.
+
+    @Nested
+    class RF23_CapturePlateImageAtExit {
+
+        @Test
+        void theImageOfAVehicleInsideIsAccepted() throws Exception {
+            enter("ABC123");
+            ocrReads("ABC123", 0.95);
+
+            recognize(new MockMultipartFile("image", "plate.png", "image/png", PNG)).andExpect(status().isOk());
+        }
+
+        @Test
+        void theSameFormatRulesApply() throws Exception {
+            enter("ABC123");
+
+            recognize(new MockMultipartFile("image", "plate.gif", "image/gif", GIF))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors.image").value("La imagen debe ser JPEG o PNG"));
+        }
+
+        @Test
+        void capturingTheImageDoesNotRegisterTheExit() throws Exception {
+            enter("ABC123");
+            ocrReads("ABC123", 0.95);
+
+            recognize(JPEG).andExpect(status().isOk());
+
+            mvc.perform(get("/entries/active").header("Authorization", adminBearer))
+                    .andExpect(jsonPath("$", hasSize(1)));
+        }
+    }
+
+    // ── RF-24 Recognize the plate at the exit ───────────────────────
+
+    @Nested
+    class RF24_RecognizePlateAtExit {
+
+        @Test
+        void theRecognizedPlateIsTheOneInsideAndClosesTheEntry() throws Exception {
+            enter("ABC123");
+            ocrReads("ABC-123", 0.95);
+
+            String plate = JsonPath.read(body(recognize(JPEG)
+                    .andExpect(jsonPath("$.alreadyInside").value(true))), "$.plate");
+
+            registerExit(plate)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.plate").value("ABC123"))
+                    .andExpect(jsonPath("$.status").value("CLOSED"));
+        }
+
+        @Test
+        void aPlateThatIsNotInsideIsFlagged() throws Exception {
+            ocrReads("XYZ987", 0.95);
+
+            recognize(JPEG).andExpect(jsonPath("$.alreadyInside").value(false));
+            registerExit("XYZ987").andExpect(status().isNotFound());
+        }
+
+        @Test
+        void whenTheReadingFailsThePlateIsTypedByHand() throws Exception {
+            enter("ABC123");
+            given(plateRecognition.read(any())).willReturn(Optional.empty());
+
+            recognize(JPEG).andExpect(status().isUnprocessableContent());
+            registerExit("ABC123").andExpect(status().isOk());
         }
     }
 
