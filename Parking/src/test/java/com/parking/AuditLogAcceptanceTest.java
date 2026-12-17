@@ -233,6 +233,12 @@ class AuditLogAcceptanceTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"plate\": \"abc-123\"}"))
                 .andExpect(status().isCreated()));
+        // RF-56: it pays before leaving
+        mvc.perform(post("/payments")
+                        .header("Authorization", operator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"entryId\": %d, \"method\": \"CASH\"}".formatted(entryId)))
+                .andExpect(status().isCreated());
         mvc.perform(post("/entries/exit")
                         .header("Authorization", operator)
                         .contentType(MediaType.APPLICATION_JSON)

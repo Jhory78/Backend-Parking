@@ -67,12 +67,16 @@ public class VehicleEntry {
     @JoinColumn(name = "registered_by_id")
     private User registeredBy;
 
-    /** RF-28: calculated at the exit. Null while inside, and in the entries closed before rates existed. */
     /** RF-53: who registered the exit; null while inside, when cancelled, and in exits older than Sprint 5. */
     @ManyToOne
     @JoinColumn(name = "exit_registered_by_id")
     private User exitRegisteredBy;
 
+    /**
+     * RF-28, RF-56: charge of the stay, set when it is paid (before the exit). Null until then, when that payment
+     * is voided while the vehicle is inside, and in the entries closed before rates existed. Entries closed before
+     * RF-56 got it at their exit.
+     */
     @Embedded
     private Charge charge;
 
@@ -94,24 +98,37 @@ public class VehicleEntry {
         return entry;
     }
 
-    /** The vehicle leaves (RF-25), and the stay is charged with the tariff in force (RF-26 to RF-28). */
-    public void close(Instant exitTime, Tariff tariff) {
-        close(exitTime, tariff, null);
-    }
-
-    /** @param operator who registers the exit (RF-53); null when unknown. */
-    public void close(Instant exitTime, Tariff tariff, User operator) {
+    /**
+     * The vehicle leaves (RF-25). Since RF-56 it pays before, so the charge is already set.
+     *
+     * @param operator who registers the exit (RF-53); null when unknown.
+     */
+    public void close(Instant exitTime, User operator) {
         if (!isActive()) {
             throw new IllegalStateException("Entry %d is already closed".formatted(id));
         }
         if (exitTime.isBefore(entryTime)) {
             throw new IllegalArgumentException("Exit time is before the entry time");
         }
-        this.charge = tariff.charge(vehicleType, entryTime, exitTime);
         this.exitTime = exitTime;
         this.status = EntryStatus.CLOSED;
         this.activePlate = null;
         this.exitRegisteredBy = operator;
+    }
+
+    /** RF-56: the stay was paid while the vehicle is inside; {@code stayCharge} is what that payment covers. */
+    public void chargeStay(Charge stayCharge) {
+        if (!isActive()) {
+            throw new IllegalStateException("Entry %d is not active".formatted(id));
+        }
+        this.charge = stayCharge;
+    }
+
+    /** RF-32, RF-56: the payment of the stay was voided while the vehicle is inside; it is charged again. */
+    public void clearStayCharge() {
+        if (isActive()) {
+            this.charge = null;
+        }
     }
 
     /**

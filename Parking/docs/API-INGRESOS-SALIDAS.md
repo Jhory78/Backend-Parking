@@ -29,13 +29,16 @@ Para el equipo de frontend. Cubre las historias RF-01 a RF-11 y la salida de veh
 Ingreso:  foto ──► POST /entries/recognize ──► el operario confirma o corrige ──► POST /entries
                         │ 422
                         └──► formulario manual ─────────────────────────────────► POST /entries
-Salida:   (foto opcional) ──► POST /entries/exit
+Salida:   GET /entries/vehicle-status/{plate} ──► POST /payments ──► POST /entries/exit  (o POST /entries/exit/camera)
+          (RF-56: primero el pago; hay 15 minutos para salir)
 ```
 
 1. `POST /entries/recognize` lee la placa de la foto. **No registra nada.**
 2. El operario confirma o corrige la placa, y `POST /entries` registra el ingreso y **asigna la plaza automáticamente**.
-3. Para la salida, `POST /entries/exit` cierra el ingreso. Desde el Sprint 5 la plaza se libera al pagar (RF-34) y un
-   ingreso registrado por error se cancela con `POST /entries/{id}/cancel`: ver [API-PAGOS.md](API-PAGOS.md).
+3. Para la salida (RF-56), el vehículo **paga primero** (`POST /payments`, ver [API-COBROS.md](API-COBROS.md)) y tiene
+   **15 minutos** para salir. `POST /entries/exit` (placa escrita) o `POST /entries/exit/camera` (cámara de salida)
+   cierra el ingreso, libera la plaza y abre la barrera de salida (simulada). Si debe algo responde 409. Un ingreso
+   registrado por error se cancela con `POST /entries/{id}/cancel`: ver [API-PAGOS.md](API-PAGOS.md).
 
 Cada ingreso o salida emite el evento SSE `occupancy` en `GET /spaces/stream`, el mismo de Sprint 2. No hay un
 stream nuevo: el mapa y la alerta de ocupación se actualizan solos.
@@ -153,6 +156,10 @@ nunca reciben la misma plaza.
 { "plate": "ABC123" }
 ```
 
+RF-56: solo sale un vehículo que no debe nada, es decir, que pagó hace 15 minutos o menos. La salida libera la
+plaza, abre la barrera de salida y queda en la auditoría (`VEHICLE_EXIT_REGISTERED`, con `source=MANUAL` o
+`CAMERA`).
+
 **200 OK**: el mismo `EntryResponse`, ya cerrado.
 
 ```json
@@ -166,13 +173,15 @@ nunca reciben la misma plaza.
   "durationMinutes": 95,
   "status": "CLOSED",
   "charge": { "rateType": "STANDARD", "hourlyRate": 3000, "billedHours": 2, "minimumApplied": false, "amount": 6000 },
-  "paymentStatus": "PENDING",
-  "payment": null
+  "paymentStatus": "PAID",
+  "payment": { "id": 31, "kind": "STAY", "amount": 6000, "method": "CASH", "paidAt": "2026-10-14T17:00:00Z", "registeredBy": { "id": 2, "name": "Operario" } },
+  "amountPaid": 6000
 }
 ```
 
-`durationMinutes` son minutos completos (95 minutos y 59 segundos son `95`). `charge`, `paymentStatus` y
-`payment` son el cobro y su pago (Sprint 4): ver [API-COBROS.md](API-COBROS.md).
+`durationMinutes` son minutos completos (95 minutos y 59 segundos son `95`). `charge` es el cobro de la estadía,
+`payment` el último pago válido y `amountPaid` la suma de los pagos válidos (estadía más tiempo adicional): ver
+[API-COBROS.md](API-COBROS.md).
 
 **Errores**
 
@@ -181,6 +190,14 @@ nunca reciben la misma plaza.
 | 400 | `Error de validación en los datos enviados` | `plate`: `La placa es obligatoria` | Placa vacía |
 | 400 | `Error de validación en los datos enviados` | `plate`: `La placa debe tener entre 4 y 8 letras o números` | Placa demasiado corta o larga |
 | 404 | `No hay un ingreso activo para la placa ABC123` | — | La placa no está dentro |
+| 409 | `El vehículo ABC123 debe pagar $ 9.000 antes de salir` | — | No ha pagado la estadía |
+| 409 | `El vehículo ABC123 superó los 15 minutos para salir después de pagar; debe pagar $ 3.000 de tiempo adicional` | — | Pagó hace más de 15 minutos |
+
+### `POST /entries/exit/camera`: salida con la cámara de salida (RF-23, RF-24, RF-56)
+
+`multipart/form-data` con el campo `image` (JPEG o PNG, máx. 5 MB). La cámara lee la placa y registra la salida
+igual que `POST /entries/exit`, con la misma respuesta y los mismos 404 y 409. Responde 400 si la imagen no es
+válida y 422 si no se pudo leer la placa: el operario la escribe a mano.
 
 ---
 
@@ -244,16 +261,27 @@ normaliza (`abc-123` es `ABC123`).
   "state": "INSIDE",
   "checkedAt": "2026-12-09T15:05:00Z",
   "minutesInside": 125,
-  "estimatedCharge": { "rateType": "STANDARD", "hourlyRate": 3000, "billedHours": 3, "minimumApplied": false, "amount": 9000 },
+  "amountDue": {
+    "kind": "STAY",
+    "chargedFrom": "2026-12-09T13:00:00Z",
+    "chargedUntil": "2026-12-09T15:05:00Z",
+    "charge": { "rateType": "STANDARD", "hourlyRate": 3000, "billedHours": 3, "minimumApplied": false, "amount": 9000 }
+  },
+  "amountPaid": 0,
+  "exitDeadline": null,
   "entry": { "id": 7, "plate": "ABC123", "space": { "id": 1, "code": "C-01" }, "entryTime": "2026-12-09T13:00:00Z", "status": "ACTIVE", "...": "EntryResponse completo" }
 }
 ```
 
-| `state` | Significa | `minutesInside` y `estimatedCharge` |
+| `state` | Significa | `amountDue` |
 |---|---|---|
-| `INSIDE` | Está parqueado en `entry.space` desde `entry.entryTime` | Minutos hasta `checkedAt` y lo que pagaría si saliera ahora |
-| `AWAITING_PAYMENT` | Se registró la salida pero no ha pagado: sigue ocupando `entry.space` (RF-34) | `null`; el cobro está en `entry.charge` |
-| `LEFT` | Ya se fue: pagó (`entry.payment`) o no tenía nada que pagar | `null` |
+| `INSIDE` | Está parqueado en `entry.space` desde `entry.entryTime` y debe pagar antes de salir | La estadía (`STAY`) o, si pagó hace más de 15 minutos, el tiempo adicional (`EXTRA`) |
+| `READY_TO_LEAVE` | Ya pagó: puede salir hasta `exitDeadline` (el pago más 15 minutos) | `null` |
+| `AWAITING_PAYMENT` | Salió sin pagar antes de RF-56: sigue ocupando `entry.space` (RF-34) | El cobro pendiente (`entry.charge`) |
+| `LEFT` | Ya se fue | `null` |
+
+`minutesInside` son los minutos hasta `checkedAt` mientras está dentro (`null` si ya salió). `amountPaid` es la
+suma de los pagos válidos. `amountDue.chargedFrom` y `chargedUntil` son el periodo que cobraría un pago ahora.
 
 **Errores**
 
@@ -341,7 +369,22 @@ export interface EntryResponse {
   // Sprint 4: ver API-COBROS.md
   charge: ChargeSummary | null;
   paymentStatus: PaymentStatus;
-  payment: EntryPayment | null;
+  payment: EntryPayment | null;   // el último pago válido
+  amountPaid: number;             // RF-56: suma de los pagos válidos
+}
+
+// RF-47, RF-56: GET /entries/vehicle-status/{plate}
+export type VehicleState = 'INSIDE' | 'READY_TO_LEAVE' | 'AWAITING_PAYMENT' | 'LEFT';
+
+export interface VehicleStatusResponse {
+  plate: string;
+  state: VehicleState;
+  checkedAt: string;
+  minutesInside: number | null;
+  amountDue: { kind: 'STAY' | 'EXTRA'; chargedFrom: string; chargedUntil: string; charge: ChargeSummary } | null;
+  amountPaid: number;
+  exitDeadline: string | null;    // solo con READY_TO_LEAVE
+  entry: EntryResponse;
 }
 
 // Campos nuevos en SpaceResponse

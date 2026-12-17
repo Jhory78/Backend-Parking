@@ -169,6 +169,26 @@ class SprintThreeAcceptanceTest {
                         """.formatted(plate)));
     }
 
+    /** RF-56: pays what the vehicle inside owes, like the operator at the booth. */
+    private void pay(String plate) throws Exception {
+        Long entryId = jdbc.queryForObject("SELECT id FROM vehicle_entries WHERE active_plate = ?", Long.class, plate);
+        mvc.perform(post("/payments")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"entryId\": %d, \"method\": \"CASH\"}".formatted(entryId)))
+                .andExpect(status().isCreated());
+    }
+
+    /** RF-56: the vehicle pays and leaves. */
+    private ResultActions leave(String plate) throws Exception {
+        pay(plate);
+        return registerExit(plate);
+    }
+
+    private ResultActions exitCamera(MockMultipartFile image) throws Exception {
+        return mvc.perform(multipart("/entries/exit/camera").file(image).header("Authorization", adminBearer));
+    }
+
     private ResultActions changeStatus(String code, String newStatus) throws Exception {
         Long spaceId = jdbc.queryForObject("SELECT id FROM parking_spaces WHERE code = ?", Long.class, code);
         return mvc.perform(patch("/spaces/{spaceId}/status", spaceId)
@@ -607,7 +627,7 @@ class SprintThreeAcceptanceTest {
             enter("AAA111");
             enter("BBB22C");
             enter("CCC333");
-            registerExit("CCC333").andExpect(status().isOk());
+            leave("CCC333").andExpect(status().isOk());
 
             mvc.perform(get("/entries/active").header("Authorization", adminBearer))
                     .andExpect(status().isOk())
@@ -647,7 +667,7 @@ class SprintThreeAcceptanceTest {
         void historyKeepsClosedEntriesMostRecentFirst() throws Exception {
             enter("AAA111");
             enter("BBB22C");
-            registerExit("AAA111").andExpect(status().isOk());
+            leave("AAA111").andExpect(status().isOk());
 
             history("")
                     .andExpect(status().isOk())
@@ -668,7 +688,7 @@ class SprintThreeAcceptanceTest {
         @Test
         void aPlateThatEnteredTwiceHasTwoRecords() throws Exception {
             enter("ABC123");
-            registerExit("ABC123").andExpect(status().isOk());
+            leave("ABC123").andExpect(status().isOk());
             enter("ABC123");
 
             history("?plate=ABC123").andExpect(jsonPath("$.totalElements").value(2));
@@ -684,7 +704,7 @@ class SprintThreeAcceptanceTest {
                     .andExpect(jsonPath("$.registeredBy.name").value("Operator"));
             enter("BBB222").andExpect(jsonPath("$.registeredBy.name").value("Administrador"));
 
-            registerExit("AAA111")
+            leave("AAA111")
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.registeredBy.name").value("Operator"));
             history("")
@@ -702,7 +722,7 @@ class SprintThreeAcceptanceTest {
             history("")
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.content[0].registeredBy").value(nullValue()));
-            registerExit("AAA111")
+            leave("AAA111")
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.registeredBy").value(nullValue()));
         }
@@ -812,7 +832,7 @@ class SprintThreeAcceptanceTest {
         @Test
         void plateCanEnterAgainAfterLeaving() throws Exception {
             enter("ABC123");
-            registerExit("ABC123").andExpect(status().isOk());
+            leave("ABC123").andExpect(status().isOk());
 
             enter("ABC123").andExpect(jsonPath("$.status").value("ACTIVE"));
         }
@@ -960,34 +980,43 @@ class SprintThreeAcceptanceTest {
     }
 
     // ── RF-23 Capture the plate image at the exit ───────────────────
-    // The exit reuses POST /entries/recognize: the same image rules as RF-01, and nothing is registered.
+    // RF-56: POST /entries/exit/camera reads the plate with the same image rules as RF-01, and the barrier
+    // opens only for a vehicle that paid.
 
     @Nested
     class RF23_CapturePlateImageAtExit {
 
         @Test
-        void theImageOfAVehicleInsideIsAccepted() throws Exception {
+        void theImageOfAVehicleThatPaidOpensTheBarrier() throws Exception {
             enter("ABC123");
+            pay("ABC123");
             ocrReads("ABC123", 0.95);
 
-            recognize(new MockMultipartFile("image", "plate.png", "image/png", PNG)).andExpect(status().isOk());
+            exitCamera(new MockMultipartFile("image", "plate.png", "image/png", PNG))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("CLOSED"));
         }
 
         @Test
         void theSameFormatRulesApply() throws Exception {
             enter("ABC123");
+            pay("ABC123");
 
-            recognize(new MockMultipartFile("image", "plate.gif", "image/gif", GIF))
+            exitCamera(new MockMultipartFile("image", "plate.gif", "image/gif", GIF))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.fieldErrors.image").value("La imagen debe ser JPEG o PNG"));
+            then(plateRecognition).should(never()).read(any());
         }
 
         @Test
-        void capturingTheImageDoesNotRegisterTheExit() throws Exception {
+        void aVehicleThatHasNotPaidStaysInside() throws Exception {
             enter("ABC123");
             ocrReads("ABC123", 0.95);
 
-            recognize(JPEG).andExpect(status().isOk());
+            exitCamera(new MockMultipartFile("image", "plate.jpg", "image/jpeg", JPEG))
+                    .andExpect(status().isConflict())
+                    // It has not been there a minute yet: the minimum charge
+                    .andExpect(jsonPath("$.message").value("El vehículo ABC123 debe pagar $ 1.500 antes de salir"));
 
             mvc.perform(get("/entries/active").header("Authorization", adminBearer))
                     .andExpect(jsonPath("$", hasSize(1)));
@@ -1000,33 +1029,35 @@ class SprintThreeAcceptanceTest {
     class RF24_RecognizePlateAtExit {
 
         @Test
-        void theRecognizedPlateIsTheOneInsideAndClosesTheEntry() throws Exception {
+        void theRecognizedPlateClosesItsEntry() throws Exception {
             enter("ABC123");
+            pay("ABC123");
             ocrReads("ABC-123", 0.95);
 
-            String plate = JsonPath.read(body(recognize(JPEG)
-                    .andExpect(jsonPath("$.alreadyInside").value(true))), "$.plate");
-
-            registerExit(plate)
+            exitCamera(new MockMultipartFile("image", "plate.jpg", "image/jpeg", JPEG))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.plate").value("ABC123"))
-                    .andExpect(jsonPath("$.status").value("CLOSED"));
+                    .andExpect(jsonPath("$.status").value("CLOSED"))
+                    .andExpect(jsonPath("$.paymentStatus").value("PAID"));
         }
 
         @Test
-        void aPlateThatIsNotInsideIsFlagged() throws Exception {
+        void aPlateThatIsNotInsideIsNotFound() throws Exception {
             ocrReads("XYZ987", 0.95);
 
-            recognize(JPEG).andExpect(jsonPath("$.alreadyInside").value(false));
-            registerExit("XYZ987").andExpect(status().isNotFound());
+            exitCamera(new MockMultipartFile("image", "plate.jpg", "image/jpeg", JPEG))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.message").value("No hay un ingreso activo para la placa XYZ987"));
         }
 
         @Test
         void whenTheReadingFailsThePlateIsTypedByHand() throws Exception {
             enter("ABC123");
+            pay("ABC123");
             given(plateRecognition.read(any())).willReturn(Optional.empty());
 
-            recognize(JPEG).andExpect(status().isUnprocessableContent());
+            exitCamera(new MockMultipartFile("image", "plate.jpg", "image/jpeg", JPEG))
+                    .andExpect(status().isUnprocessableContent());
             registerExit("ABC123").andExpect(status().isOk());
         }
     }
@@ -1037,8 +1068,9 @@ class SprintThreeAcceptanceTest {
     class VehicleExit {
 
         @Test
-        void exitClosesTheEntryButTheSpaceStaysTakenUntilThePayment() throws Exception {
+        void exitAfterThePaymentClosesTheEntryAndFreesTheSpace() throws Exception {
             enter("ABC123");
+            pay("ABC123");
 
             registerExit("abc 123")
                     .andExpect(status().isOk())
@@ -1048,10 +1080,10 @@ class SprintThreeAcceptanceTest {
                     .andExpect(jsonPath("$.exitTime").value(matchesPattern(ISO_UTC_SECONDS)))
                     .andExpect(jsonPath("$.durationMinutes").value(0));
 
-            // RF-34 (Sprint 5): the space is freed by the payment; see SprintFiveAcceptanceTest
+            // RF-56: the vehicle paid before leaving, so its space is free at once
             mvc.perform(get("/spaces").param("vehicleType", "CAR").header("Authorization", adminBearer))
-                    .andExpect(jsonPath("$[0].status").value("OCCUPIED"))
-                    .andExpect(jsonPath("$[0].currentPlate").value("ABC123"));
+                    .andExpect(jsonPath("$[0].status").value("AVAILABLE"))
+                    .andExpect(jsonPath("$[0].currentPlate").value(nullValue()));
             mvc.perform(get("/entries/active").header("Authorization", adminBearer))
                     .andExpect(jsonPath("$", hasSize(0)));
         }

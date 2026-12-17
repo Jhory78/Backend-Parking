@@ -3,16 +3,16 @@ package com.parking.domain.entity;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
  * @param entries           most recent entry first.
  * @param page              zero-based.
- * @param paymentsByEntryId payments of the entries of this page, by entry id; unpaid entries are absent.
+ * @param paymentsByEntryId valid payments of the entries of this page, by entry id; unpaid entries are absent.
+ *                          Since RF-56 an entry can have several: its stay and extra time.
  */
 public record EntryHistoryPage(List<VehicleEntry> entries, int page, int size, long totalElements, int totalPages,
-                               Map<Long, Payment> paymentsByEntryId) {
+                               Map<Long, List<Payment>> paymentsByEntryId) {
 
     public EntryHistoryPage {
         entries = List.copyOf(entries);
@@ -25,13 +25,13 @@ public record EntryHistoryPage(List<VehicleEntry> entries, int page, int size, l
     }
 
     public EntryHistoryPage withPayments(Collection<Payment> payments) {
-        Map<Long, Payment> byEntryId = payments.stream()
-                .collect(Collectors.toMap(payment -> payment.getEntry().getId(), Function.identity()));
+        Map<Long, List<Payment>> byEntryId = payments.stream()
+                .collect(Collectors.groupingBy(payment -> payment.getEntry().getId()));
         return new EntryHistoryPage(entries, page, size, totalElements, totalPages, byEntryId);
     }
 
-    /** The payment of {@code entry}, or null when it was not paid. */
-    public Payment paymentOf(VehicleEntry entry) {
-        return paymentsByEntryId.get(entry.getId());
+    /** The valid payments of {@code entry}; empty when it was not paid. */
+    public List<Payment> paymentsOf(VehicleEntry entry) {
+        return paymentsByEntryId.getOrDefault(entry.getId(), List.of());
     }
 }

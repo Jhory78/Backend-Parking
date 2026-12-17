@@ -11,6 +11,7 @@ public interface VoidPaymentUseCase {
     /**
      * @throws com.parking.domain.exception.PaymentNotFoundException      when the payment does not exist.
      * @throws com.parking.domain.exception.PaymentAlreadyVoidedException when it was already voided.
+     * @throws com.parking.domain.exception.NotLastPaymentException       when the entry has a later valid payment.
      * @throws com.parking.domain.exception.FieldValidationException      when the reason is too short or too long.
      */
     Payment voidPayment(VoidPaymentCommand command);

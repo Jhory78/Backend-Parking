@@ -105,16 +105,6 @@ public class SpaceService implements FindSpacesUseCase, ChangeSpaceStatusUseCase
 
     @Override
     @Transactional
-    public void awaitPayment(VehicleEntry entry) {
-        ParkingSpace space = spaceRepository.findById(entry.getSpace().getId()).orElseThrow(SpaceNotFoundException::new);
-        if (space.isHeldBy(entry)) {
-            space.awaitPayment();
-            saveAndPublish(space);
-        }
-    }
-
-    @Override
-    @Transactional
     public boolean releaseHeldBy(VehicleEntry entry) {
         ParkingSpace space = spaceRepository.findById(entry.getSpace().getId()).orElseThrow(SpaceNotFoundException::new);
         if (!space.isHeldBy(entry)) {

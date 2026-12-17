@@ -23,6 +23,7 @@ public final class ApiRoutes {
     public static final String ENTRIES = "/entries";
     public static final String ENTRIES_RECOGNIZE = "/recognize";
     public static final String ENTRIES_EXIT = "/exit";
+    public static final String ENTRIES_EXIT_CAMERA = "/exit/camera";
     public static final String ENTRIES_ACTIVE = "/active";
     public static final String ENTRY_CANCEL = "/{entryId}/cancel";
     public static final String ENTRIES_VEHICLE_STATUS = "/vehicle-status/{plate}";

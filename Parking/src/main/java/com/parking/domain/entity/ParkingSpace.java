@@ -55,7 +55,10 @@ public class ParkingSpace {
     @Column(name = "occupied_since")
     private Instant occupiedSince;
 
-    /** RF-34: the registered vehicle already left and the space is freed when its charge is paid. */
+    /**
+     * RF-34: the registered vehicle already left and the space is freed when its charge is paid. Only spaces of
+     * vehicles that left before RF-56 (pay before leaving) can be in this state.
+     */
     @Column(name = "awaiting_payment", nullable = false)
     private boolean awaitingPayment;
 
@@ -101,17 +104,9 @@ public class ParkingSpace {
         status = SpaceStatus.AVAILABLE;
     }
 
-    /** RF-34: the vehicle left; it keeps the space until its charge is paid. */
-    public void awaitPayment() {
-        if (!hasRegisteredVehicle()) {
-            throw new IllegalStateException("Space %s has no registered vehicle".formatted(code));
-        }
-        awaitingPayment = true;
-    }
-
     /**
-     * The registered vehicle no longer holds the space: it paid (RF-34), its entry was cancelled, or it left
-     * without paying and the operator frees the space by hand.
+     * The registered vehicle no longer holds the space: it left (RF-56), its entry was cancelled, it left before
+     * RF-56 and paid later (RF-34), or it left without paying and the operator frees the space by hand.
      */
     public void vacate() {
         if (!isOccupied()) {

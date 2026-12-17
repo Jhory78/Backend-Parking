@@ -35,16 +35,49 @@ class VehicleEntryTest {
     }
 
     @Test
-    void closingSetsTheExitTimeDurationAndCharge() {
+    void closingSetsTheExitTimeDurationAndWhoRegisteredIt() {
         VehicleEntry entry = VehicleEntry.register(PLATE, VehicleType.CAR, carSpace, ENTRY_TIME, operator);
 
-        // 10:30 to 12:05:59 in Bogotá: 2 hours at the standard car rate
-        entry.close(ENTRY_TIME.plusSeconds(95 * 60 + 59), Tariffs.initial());
+        entry.close(ENTRY_TIME.plusSeconds(95 * 60 + 59), operator);
 
         assertThat(entry.getStatus()).isEqualTo(EntryStatus.CLOSED);
         assertThat(entry.getExitTime()).isEqualTo(Instant.parse("2026-10-14T17:05:59Z"));
         assertThat(entry.durationMinutes()).isEqualTo(95L);
-        assertThat(entry.getCharge()).isEqualTo(new Charge(RateType.STANDARD, 3000L, 2, false, 6000L));
+        assertThat(entry.getExitRegisteredBy()).isSameAs(operator);
+    }
+
+    @Test
+    void theStayIsChargedWhenItIsPaidWhileStillInside() {
+        VehicleEntry entry = VehicleEntry.register(PLATE, VehicleType.CAR, carSpace, ENTRY_TIME, operator);
+        Charge charge = new Charge(RateType.STANDARD, 3000L, 2, false, 6000L);
+
+        entry.chargeStay(charge);
+        entry.close(ENTRY_TIME.plusSeconds(100 * 60), operator);
+
+        assertThat(entry.getCharge()).isEqualTo(charge);
+    }
+
+    @Test
+    void aVoidedStayPaymentClearsTheChargeOnlyWhileInside() {
+        VehicleEntry inside = VehicleEntry.register(PLATE, VehicleType.CAR, carSpace, ENTRY_TIME, operator);
+        inside.chargeStay(new Charge(RateType.STANDARD, 3000L, 1, true, 3000L));
+        inside.clearStayCharge();
+        assertThat(inside.getCharge()).isNull();
+
+        VehicleEntry left = VehicleEntry.register(PLATE, VehicleType.CAR, carSpace, ENTRY_TIME, operator);
+        left.chargeStay(new Charge(RateType.STANDARD, 3000L, 1, true, 3000L));
+        left.close(ENTRY_TIME.plusSeconds(600), operator);
+        left.clearStayCharge();
+        assertThat(left.getCharge()).isNotNull();
+    }
+
+    @Test
+    void aClosedEntryCannotBeCharged() {
+        VehicleEntry entry = VehicleEntry.register(PLATE, VehicleType.CAR, carSpace, ENTRY_TIME, operator);
+        entry.close(ENTRY_TIME.plusSeconds(60), operator);
+
+        assertThatThrownBy(() -> entry.chargeStay(new Charge(RateType.STANDARD, 3000L, 1, true, 3000L)))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test
@@ -57,9 +90,9 @@ class VehicleEntryTest {
     @Test
     void cannotBeClosedTwice() {
         VehicleEntry entry = VehicleEntry.register(PLATE, VehicleType.CAR, carSpace, ENTRY_TIME, operator);
-        entry.close(ENTRY_TIME.plusSeconds(60), Tariffs.initial());
+        entry.close(ENTRY_TIME.plusSeconds(60), operator);
 
-        assertThatThrownBy(() -> entry.close(ENTRY_TIME.plusSeconds(120), Tariffs.initial()))
+        assertThatThrownBy(() -> entry.close(ENTRY_TIME.plusSeconds(120), operator))
                 .isInstanceOf(IllegalStateException.class);
     }
 
@@ -67,7 +100,7 @@ class VehicleEntryTest {
     void exitCannotBeBeforeTheEntry() {
         VehicleEntry entry = VehicleEntry.register(PLATE, VehicleType.CAR, carSpace, ENTRY_TIME, operator);
 
-        assertThatThrownBy(() -> entry.close(ENTRY_TIME.minusSeconds(1), Tariffs.initial()))
+        assertThatThrownBy(() -> entry.close(ENTRY_TIME.minusSeconds(1), operator))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

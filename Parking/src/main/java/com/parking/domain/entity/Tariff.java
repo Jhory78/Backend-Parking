@@ -15,8 +15,8 @@ import java.util.stream.Collectors;
  * Rules agreed with the team:
  * <ul>
  *     <li>Every started hour is charged as a whole one: 1 h 05 min are 2 hours.</li>
- *     <li>The rate is chosen by the exit time, in the tariff zone: holiday, else night, else standard.
- *     The whole stay is charged with it.</li>
+ *     <li>The rate is chosen by the end of the charged time, in the tariff zone: holiday, else night, else
+ *     standard. The whole stay is charged with it. Since RF-56 that end is the payment, made before the exit.</li>
  *     <li>If the result is below the minimum charge, the minimum is charged (RF-39).</li>
  * </ul>
  */
@@ -58,6 +58,17 @@ public record Tariff(List<Rate> rates, TariffSettings settings, List<Holiday> ho
         boolean minimumApplied = amount < settings.getMinimumCharge();
         return new Charge(rateType, hourlyRate, billedHours, minimumApplied,
                 minimumApplied ? settings.getMinimumCharge() : amount);
+    }
+
+    /**
+     * RF-56: time after a payment, when the vehicle did not leave within the grace time. Every started hour since
+     * {@code paidAt} at the rate in force at {@code until}; the minimum charge was already paid with the stay.
+     */
+    public Charge extraCharge(VehicleType vehicleType, Instant paidAt, Instant until) {
+        RateType rateType = rateTypeAt(until);
+        long hourlyRate = hourlyRate(vehicleType, rateType);
+        int billedHours = billedHours(paidAt, until);
+        return new Charge(rateType, hourlyRate, billedHours, false, hourlyRate * billedHours);
     }
 
     /** Holidays on or after {@code date}, in order. */

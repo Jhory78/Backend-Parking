@@ -1,6 +1,7 @@
 package com.parking.infrastructure.adapter.in.rest.dto;
 
 import com.parking.domain.entity.EntryStatus;
+import com.parking.domain.entity.PaymentKind;
 import com.parking.domain.entity.PaymentMethod;
 import com.parking.domain.entity.PaymentStatus;
 import com.parking.domain.entity.RateType;
@@ -12,10 +13,11 @@ import java.time.Instant;
  * @param exitTime        null while the vehicle is inside.
  * @param durationMinutes whole minutes of the stay; null while the vehicle is inside.
  * @param registeredBy    null in the entries stored before this was recorded.
- * @param charge          RF-29: summary of what to pay. Null while the vehicle is inside, and in the
- *                        entries closed before rates existed.
+ * @param charge          RF-29: charge of the stay, set when it is paid (RF-56). Null while the vehicle has not paid,
+ *                        and in the entries closed before rates existed.
  * @param paymentStatus   RF-30: NO_CHARGE when {@code charge} is null, otherwise PENDING or PAID.
- * @param payment         null unless {@code paymentStatus} is PAID.
+ * @param payment         the last valid payment; null unless {@code paymentStatus} is PAID.
+ * @param amountPaid      RF-56: sum of the valid payments (stay and extra time); null when it was not paid.
  */
 public record EntryResponse(
         Long id,
@@ -29,7 +31,8 @@ public record EntryResponse(
         Operator registeredBy,
         ChargeSummary charge,
         PaymentStatus paymentStatus,
-        PaymentSummary payment
+        PaymentSummary payment,
+        Long amountPaid
 ) {
 
     public record AssignedSpace(Long id, String code) {
@@ -48,7 +51,8 @@ public record EntryResponse(
                                 long amount) {
     }
 
-    /** The amount paid is always {@code charge.amount}. */
-    public record PaymentSummary(Long id, PaymentMethod method, Instant paidAt, Operator registeredBy) {
+    /** @param kind RF-56: the stay, or extra time after the grace time. */
+    public record PaymentSummary(Long id, PaymentKind kind, long amount, PaymentMethod method, Instant paidAt,
+                                 Operator registeredBy) {
     }
 }

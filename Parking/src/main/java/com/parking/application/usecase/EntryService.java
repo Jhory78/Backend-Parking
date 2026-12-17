@@ -9,11 +9,13 @@ import com.parking.application.port.in.RegisterEntryCommand;
 import com.parking.application.port.in.RegisterEntryUseCase;
 import com.parking.application.port.in.RegisterExitUseCase;
 import com.parking.application.port.in.SpaceAllocationUseCase;
+import com.parking.application.port.out.ExitBarrierPort;
 import com.parking.application.port.out.PaymentRepositoryPort;
 import com.parking.application.port.out.PlateRecognitionPort;
 import com.parking.application.port.out.TariffRepositoryPort;
 import com.parking.application.port.out.UserRepositoryPort;
 import com.parking.application.port.out.VehicleEntryRepositoryPort;
+import com.parking.domain.entity.AmountDue;
 import com.parking.domain.entity.AuditAction;
 import com.parking.domain.entity.AuditActor;
 import com.parking.domain.entity.AuditEntityType;
@@ -27,14 +29,18 @@ import com.parking.domain.entity.Payment;
 import com.parking.domain.entity.PlateReading;
 import com.parking.domain.entity.PlateRecognition;
 import com.parking.domain.entity.Role;
+import com.parking.domain.entity.StayBilling;
+import com.parking.domain.entity.Tariff;
 import com.parking.domain.entity.User;
 import com.parking.domain.entity.VehicleEntry;
 import com.parking.domain.entity.VehicleStatus;
 import com.parking.domain.entity.VehicleType;
 import com.parking.domain.exception.ActiveEntryNotFoundException;
 import com.parking.domain.exception.EntryCancellationExpiredException;
+import com.parking.domain.exception.EntryHasPaymentsException;
 import com.parking.domain.exception.EntryNotFoundException;
 import com.parking.domain.exception.FieldValidationException;
+import com.parking.domain.exception.PaymentRequiredException;
 import com.parking.domain.exception.PlateNotRecognizedException;
 import com.parking.domain.exception.UserNotFoundException;
 import com.parking.domain.exception.VehicleAlreadyInsideException;
@@ -54,8 +60,9 @@ import java.util.Optional;
  * Vehicle entries and exits by plate (RF-01..11).
  * <p>
  * The OCR only proposes the plate; the entry is registered when the operator
- * confirms it. Spaces are taken and freed through {@link SpaceAllocationUseCase}: the exit keeps the
- * space until the charge is paid (RF-34), and a cancelled entry frees it at once.
+ * confirms it. Spaces are taken and freed through {@link SpaceAllocationUseCase}. The vehicle pays before
+ * leaving (RF-56): the exit is allowed only within the grace time after the payment, and then it frees the
+ * space and opens the exit barrier. A cancelled entry frees its space at once.
  */
 @Service
 @RequiredArgsConstructor
@@ -78,6 +85,7 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
     private final SpaceAllocationUseCase spaceAllocation;
     private final TariffRepositoryPort tariffRepository;
     private final PaymentRepositoryPort paymentRepository;
+    private final ExitBarrierPort exitBarrier;
     private final RecordAuditEventUseCase auditLog;
     private final Clock clock;
 
@@ -86,7 +94,7 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
         validateImage(image);
 
         PlateReading reading = plateRecognition.read(image).orElseThrow(PlateNotRecognizedException::new);
-        LicensePlate plate = LicensePlate.fromOcr(reading.text()).orElseThrow(PlateNotRecognizedException::new);
+        LicensePlate plate = readPlate(reading);
 
         return new PlateRecognition(
                 plate.value(),
@@ -123,17 +131,36 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
 
     @Override
     @Transactional
-    public VehicleEntry registerExit(String rawPlate, Long operatorId) {
-        LicensePlate plate = LicensePlate.of(rawPlate);
+    public VehicleStatus registerExit(String rawPlate, Long operatorId) {
+        return exit(LicensePlate.of(rawPlate), operatorId, "MANUAL");
+    }
+
+    @Override
+    @Transactional
+    public VehicleStatus registerExitByCamera(byte[] image, Long operatorId) {
+        validateImage(image);
+        PlateReading reading = plateRecognition.read(image).orElseThrow(PlateNotRecognizedException::new);
+        return exit(readPlate(reading), operatorId, "CAMERA");
+    }
+
+    /** RF-56: only a vehicle that paid and is within the grace time leaves; otherwise the barrier stays closed. */
+    private VehicleStatus exit(LicensePlate plate, Long operatorId, String source) {
         VehicleEntry entry = entryRepository.findActiveByPlate(plate.value())
                 .orElseThrow(() -> new ActiveEntryNotFoundException(plate.value()));
+        Instant exitTime = now();
+        List<Payment> validPayments = paymentRepository.findValidByEntryIds(List.of(entry.getId()));
+        Tariff tariff = tariffRepository.load();
+        Optional<AmountDue> due = StayBilling.amountDue(entry, validPayments, tariff, exitTime);
+        if (due.isPresent()) {
+            throw new PaymentRequiredException(entry.getPlate(), due.get());
+        }
 
         EntryStatus oldStatus = entry.getStatus();
         User operator = userRepository.findById(operatorId).orElseThrow(UserNotFoundException::new);
-        entry.close(now(), tariffRepository.load(), operator);
+        entry.close(exitTime, operator);
         VehicleEntry closedEntry = entryRepository.save(entry);
-        // RF-34: the space is freed when the charge is paid
-        spaceAllocation.awaitPayment(closedEntry);
+        boolean spaceReleased = spaceAllocation.releaseHeldBy(closedEntry);
+        exitBarrier.open(closedEntry.getPlate());
 
         auditLog.record(AuditEvent.of(AuditAction.VEHICLE_EXIT_REGISTERED, AuditEntityType.VEHICLE_ENTRY,
                         closedEntry.getId())
@@ -141,8 +168,9 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
                         "status", oldStatus))
                 .after(AuditEvent.values("plate", closedEntry.getPlate(), "space", closedEntry.getSpace().getCode(),
                         "status", closedEntry.getStatus(), "durationMinutes", closedEntry.durationMinutes(),
-                        "rateType", closedEntry.getCharge().rateType(), "amountDue", closedEntry.getCharge().amount())));
-        return closedEntry;
+                        "amountPaid", validPayments.stream().mapToLong(Payment::getAmount).sum(),
+                        "spaceReleased", spaceReleased, "source", source)));
+        return VehicleStatus.of(closedEntry, validPayments, tariff, exitTime);
     }
 
     @Override
@@ -159,6 +187,9 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
         if (entry.isActive() && operator.getRole() != Role.ADMIN
                 && Duration.between(entry.getEntryTime(), cancelledAt).compareTo(OPERATOR_CANCELLATION_WINDOW) > 0) {
             throw new EntryCancellationExpiredException(OPERATOR_CANCELLATION_WINDOW.toMinutes());
+        }
+        if (entry.isActive() && paymentRepository.existsValidByEntryId(entry.getId())) {
+            throw new EntryHasPaymentsException();
         }
 
         EntryStatus oldStatus = entry.getStatus();
@@ -213,10 +244,12 @@ public class EntryService implements RecognizePlateUseCase, RegisterEntryUseCase
         LicensePlate plate = LicensePlate.of(rawPlate);
         VehicleEntry entry = entryRepository.findLatestNotCancelledByPlate(plate.value())
                 .orElseThrow(() -> new VehicleNotRegisteredException(plate.value()));
-        Payment payment = entry.getCharge() == null
-                ? null
-                : paymentRepository.findValidByEntryIds(List.of(entry.getId())).stream().findFirst().orElse(null);
-        return VehicleStatus.of(entry, payment, tariffRepository.load(), now());
+        List<Payment> validPayments = paymentRepository.findValidByEntryIds(List.of(entry.getId()));
+        return VehicleStatus.of(entry, validPayments, tariffRepository.load(), now());
+    }
+
+    private static LicensePlate readPlate(PlateReading reading) {
+        return LicensePlate.fromOcr(reading.text()).orElseThrow(PlateNotRecognizedException::new);
     }
 
     /** RF-01: JPEG or PNG, checked by content (the declared content type can lie). */

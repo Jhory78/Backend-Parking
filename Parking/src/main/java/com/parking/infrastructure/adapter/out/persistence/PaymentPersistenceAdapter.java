@@ -19,8 +19,8 @@ public class PaymentPersistenceAdapter implements PaymentRepositoryPort {
     private final SpringDataPaymentRepository springDataRepository;
 
     /**
-     * The use case already checks for a previous valid payment; the UNIQUE constraint on {@code active_entry_id}
-     * catches two payments of the same entry registered at the same time.
+     * The use case already checks what the entry owes; the UNIQUE constraint on ({@code active_entry_id},
+     * {@code charged_from}) catches two payments of the same time registered at the same moment (RF-56).
      */
     @Override
     public Payment save(Payment payment) {

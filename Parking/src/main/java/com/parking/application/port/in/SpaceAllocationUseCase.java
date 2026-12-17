@@ -23,12 +23,10 @@ public interface SpaceAllocationUseCase {
      */
     ParkingSpace assignFirstAvailable(VehicleType vehicleType, LicensePlate plate, Instant entryTime);
 
-    /** RF-34: the vehicle of {@code entry} left; its space stays taken, awaiting the payment. */
-    void awaitPayment(VehicleEntry entry);
-
     /**
-     * Frees the space of {@code entry} if its vehicle still holds it: when the charge is paid (RF-34) or the
-     * entry is cancelled. Does nothing when the space was already freed by hand.
+     * Frees the space of {@code entry} if its vehicle still holds it: at its exit (RF-56), when the entry is
+     * cancelled, or when a vehicle that left before RF-56 pays (RF-34). Does nothing when the space was already
+     * freed by hand.
      *
      * @return whether the space was freed.
      */

@@ -17,6 +17,7 @@ public interface CancelEntryUseCase {
      * @throws com.parking.domain.exception.EntryNotFoundException             when the entry does not exist.
      * @throws com.parking.domain.exception.EntryNotActiveException            when the vehicle already left.
      * @throws com.parking.domain.exception.EntryCancellationExpiredException when an operator is too late.
+     * @throws com.parking.domain.exception.EntryHasPaymentsException         when the vehicle already paid.
      */
     VehicleEntry cancelEntry(CancelEntryCommand command);
 }

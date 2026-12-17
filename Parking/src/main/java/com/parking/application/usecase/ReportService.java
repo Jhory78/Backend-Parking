@@ -19,6 +19,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -54,13 +55,13 @@ public class ReportService implements GenerateReportUseCase {
                 .filter(entry -> entry.getCharge() != null)
                 .map(VehicleEntry::getId)
                 .toList();
-        Map<Long, Payment> paymentByEntry = new HashMap<>();
+        Map<Long, List<Payment>> paymentsByEntry = new HashMap<>();
         for (int i = 0; i < chargedIds.size(); i += PAYMENT_BATCH_SIZE) {
             List<Long> batch = chargedIds.subList(i, Math.min(i + PAYMENT_BATCH_SIZE, chargedIds.size()));
-            paymentRepository.findValidByEntryIds(batch)
-                    .forEach(payment -> paymentByEntry.put(payment.getEntry().getId(), payment));
+            paymentRepository.findValidByEntryIds(batch).forEach(payment -> paymentsByEntry
+                    .computeIfAbsent(payment.getEntry().getId(), id -> new ArrayList<>()).add(payment));
         }
-        return VehiclesReport.of(period, entries, paymentByEntry, now);
+        return VehiclesReport.of(period, entries, paymentsByEntry, now);
     }
 
     @Override

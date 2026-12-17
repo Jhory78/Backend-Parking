@@ -21,6 +21,7 @@ import org.springframework.test.web.servlet.ResultActions;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -167,12 +168,46 @@ class SprintFiveAcceptanceTest {
                 .content("{\"reason\": \"La cámara leyó mal la placa\"}"));
     }
 
-    /** A car that stays from 08:00 to 10:05 in C-01: 3 hours at 3 000. */
-    private Integer parkedCarThatLeft() throws Exception {
+    /** A car parked in C-01 since 08:00; the clock is at 10:05, so it owes 3 hours at 3 000 (RF-56). */
+    private Integer parkedCar() throws Exception {
         at("2026-12-09T08:00:00");
         Integer entryId = enter("ABC123");
         at("2026-12-09T10:05:00");
+        return entryId;
+    }
+
+    /** {@link #parkedCar()} that pays 9 000 in cash at 10:05 and leaves at once. */
+    private Integer paidCarThatLeft() throws Exception {
+        Integer entryId = parkedCar();
+        pay(entryId, "CASH").andExpect(status().isCreated());
         exit("ABC123").andExpect(status().isOk());
+        return entryId;
+    }
+
+    private ResultActions vehicleStatus(String plate) throws Exception {
+        return mvc.perform(get("/entries/vehicle-status/{plate}", plate).header("Authorization", operator));
+    }
+
+    /** RF-56: the vehicle inside pays what it owes and leaves at once; returns the payment. */
+    private ResultActions payAndLeave(String plate, String method) throws Exception {
+        Integer entryId = jdbc.queryForObject("SELECT id FROM vehicle_entries WHERE active_plate = ?", Integer.class,
+                plate);
+        ResultActions payment = pay(entryId, method).andExpect(status().isCreated());
+        exit(plate).andExpect(status().isOk());
+        return payment;
+    }
+
+    /**
+     * A car in C-01 that left before RF-56 (exit first, payment later) without paying: its exit at 10:05 calculated
+     * 3 hours at 3 000 and its space waits for the payment (RF-34). Written straight to the database, as old data.
+     */
+    private Integer carThatLeftWithoutPaying() throws Exception {
+        Integer entryId = parkedCar();
+        jdbc.update("UPDATE vehicle_entries SET status = 'CLOSED', active_plate = NULL, exit_time = ?,"
+                        + " rate_type = 'STANDARD', hourly_rate = 3000, billed_hours = 3, minimum_applied = FALSE,"
+                        + " amount_due = 9000 WHERE id = ?",
+                Timestamp.from(LocalDateTime.parse("2026-12-09T10:05:00").atZone(BOGOTA).toInstant()), entryId);
+        jdbc.update("UPDATE parking_spaces SET awaiting_payment = TRUE WHERE current_plate = 'ABC123'");
         return entryId;
     }
 
@@ -198,8 +233,9 @@ class SprintFiveAcceptanceTest {
 
         @Test
         void receiptHasEverythingAboutTheService() throws Exception {
-            Integer entryId = parkedCarThatLeft();
+            Integer entryId = parkedCar();
             Integer paymentId = paymentId(pay(entryId, "CASH"));
+            exit("ABC123").andExpect(status().isOk());
 
             mvc.perform(get("/payments/{paymentId}/receipt", paymentId).header("Authorization", operator))
                     .andExpect(status().isOk())
@@ -212,6 +248,9 @@ class SprintFiveAcceptanceTest {
                     .andExpect(jsonPath("$.entryTime").value("2026-12-09T13:00:00Z"))
                     .andExpect(jsonPath("$.exitTime").value("2026-12-09T15:05:00Z"))
                     .andExpect(jsonPath("$.durationMinutes").value(125))
+                    .andExpect(jsonPath("$.kind").value("STAY"))
+                    .andExpect(jsonPath("$.chargedFrom").value("2026-12-09T13:00:00Z"))
+                    .andExpect(jsonPath("$.chargedUntil").value("2026-12-09T15:05:00Z"))
                     .andExpect(jsonPath("$.charge.rateType").value("STANDARD"))
                     .andExpect(jsonPath("$.charge.hourlyRate").value(3000))
                     .andExpect(jsonPath("$.charge.billedHours").value(3))
@@ -226,7 +265,7 @@ class SprintFiveAcceptanceTest {
 
         @Test
         void paymentCanBeReadById() throws Exception {
-            Integer entryId = parkedCarThatLeft();
+            Integer entryId = parkedCar();
             Integer paymentId = paymentId(pay(entryId, "CARD"));
 
             mvc.perform(get("/payments/{paymentId}", paymentId).header("Authorization", operator))
@@ -258,7 +297,7 @@ class SprintFiveAcceptanceTest {
 
         @Test
         void administratorVoidsAPaymentWithItsReason() throws Exception {
-            Integer paymentId = paymentId(pay(parkedCarThatLeft(), "CASH"));
+            Integer paymentId = paymentId(pay(parkedCar(), "CASH"));
             at("2026-12-09T11:00:00");
 
             voidPayment(paymentId, admin, "  " + REASON + "  ")
@@ -275,27 +314,64 @@ class SprintFiveAcceptanceTest {
         }
 
         @Test
-        void theEntryIsPendingAgainAndCanBePaidAgain() throws Exception {
-            Integer entryId = parkedCarThatLeft();
+        void voidedWhileInsideItPaysAgainRecalculatedAtTheNewPayment() throws Exception {
+            Integer entryId = parkedCar();
             Integer firstPayment = paymentId(pay(entryId, "CASH"));
+            at("2026-12-09T11:00:00");
+            voidPayment(firstPayment, admin, REASON).andExpect(status().isOk());
+
+            history("ABC123")
+                    .andExpect(jsonPath("$.content[0].paymentStatus").value("NO_CHARGE"))
+                    .andExpect(jsonPath("$.content[0].charge").value(nullValue()))
+                    .andExpect(jsonPath("$.content[0].payment").value(nullValue()));
+            exit("ABC123").andExpect(status().isConflict());
+
+            // RF-56: 08:00 to 11:30 are 4 hours now
+            at("2026-12-09T11:30:00");
+            Integer secondPayment = paymentId(pay(entryId, "TRANSFER").andExpect(jsonPath("$.amount").value(12000)));
+
+            assertThat(secondPayment).isNotEqualTo(firstPayment);
+            history("ABC123")
+                    .andExpect(jsonPath("$.content[0].paymentStatus").value("PAID"))
+                    .andExpect(jsonPath("$.content[0].charge.amount").value(12000))
+                    .andExpect(jsonPath("$.content[0].payment.id").value(secondPayment))
+                    .andExpect(jsonPath("$.content[0].payment.method").value("TRANSFER"));
+        }
+
+        @Test
+        void voidedAfterTheExitTheChargeIsPendingAndCanBePaidAgain() throws Exception {
+            Integer entryId = paidCarThatLeft();
+            Integer firstPayment = JsonPath.read(history("ABC123").andReturn().getResponse().getContentAsString(),
+                    "$.content[0].payment.id");
             voidPayment(firstPayment, admin, REASON).andExpect(status().isOk());
 
             history("ABC123")
                     .andExpect(jsonPath("$.content[0].paymentStatus").value("PENDING"))
                     .andExpect(jsonPath("$.content[0].payment").value(nullValue()));
 
-            Integer secondPayment = paymentId(pay(entryId, "TRANSFER"));
+            at("2026-12-09T15:00:00");
+            pay(entryId, "TRANSFER").andExpect(status().isCreated()).andExpect(jsonPath("$.amount").value(9000));
+            history("ABC123").andExpect(jsonPath("$.content[0].paymentStatus").value("PAID"));
+        }
 
-            assertThat(secondPayment).isNotEqualTo(firstPayment);
-            history("ABC123")
-                    .andExpect(jsonPath("$.content[0].paymentStatus").value("PAID"))
-                    .andExpect(jsonPath("$.content[0].payment.id").value(secondPayment))
-                    .andExpect(jsonPath("$.content[0].payment.method").value("TRANSFER"));
+        @Test
+        void onlyTheLastPaymentCanBeVoided() throws Exception {
+            Integer entryId = parkedCar();
+            Integer stay = paymentId(pay(entryId, "CASH"));
+            at("2026-12-09T10:30:00");
+            Integer extra = paymentId(pay(entryId, "CASH").andExpect(jsonPath("$.kind").value("EXTRA")));
+
+            voidPayment(stay, admin, REASON)
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value(
+                            "Solo se puede anular el último pago del ingreso; anula primero los pagos posteriores"));
+            voidPayment(extra, admin, REASON).andExpect(status().isOk());
+            voidPayment(stay, admin, REASON).andExpect(status().isOk());
         }
 
         @Test
         void aValidPaymentStillBlocksASecondOne() throws Exception {
-            Integer entryId = parkedCarThatLeft();
+            Integer entryId = parkedCar();
             pay(entryId, "CASH").andExpect(status().isCreated());
 
             pay(entryId, "CARD")
@@ -305,7 +381,7 @@ class SprintFiveAcceptanceTest {
 
         @Test
         void aPaymentIsVoidedOnce() throws Exception {
-            Integer paymentId = paymentId(pay(parkedCarThatLeft(), "CASH"));
+            Integer paymentId = paymentId(pay(parkedCar(), "CASH"));
             voidPayment(paymentId, admin, REASON).andExpect(status().isOk());
 
             voidPayment(paymentId, admin, REASON)
@@ -315,7 +391,7 @@ class SprintFiveAcceptanceTest {
 
         @Test
         void theReasonIsRequired() throws Exception {
-            Integer paymentId = paymentId(pay(parkedCarThatLeft(), "CASH"));
+            Integer paymentId = paymentId(pay(parkedCar(), "CASH"));
 
             voidPayment(paymentId, admin, null)
                     .andExpect(status().isBadRequest())
@@ -327,7 +403,7 @@ class SprintFiveAcceptanceTest {
 
         @Test
         void onlyAdministratorsCanVoidPayments() throws Exception {
-            Integer paymentId = paymentId(pay(parkedCarThatLeft(), "CASH"));
+            Integer paymentId = paymentId(pay(parkedCar(), "CASH"));
 
             voidPayment(paymentId, operator, REASON).andExpect(status().isForbidden());
         }
@@ -345,7 +421,7 @@ class SprintFiveAcceptanceTest {
 
         @Test
         void theAuditLogRecordsWhatWasVoidedByWhomAndWhy() throws Exception {
-            Integer entryId = parkedCarThatLeft();
+            Integer entryId = parkedCar();
             Integer paymentId = paymentId(pay(entryId, "CASH"));
             at("2026-12-09T11:00:00");
             voidPayment(paymentId, admin, REASON).andExpect(status().isOk());
@@ -354,7 +430,7 @@ class SprintFiveAcceptanceTest {
                     .andExpect(jsonPath("$.content[0].actorEmail").value("admin@parking.com"))
                     .andExpect(jsonPath("$.content[0].entityType").value("PAYMENT"))
                     .andExpect(jsonPath("$.content[0].oldValue").value(
-                            ("status=PAID; entryId=%d; plate=ABC123; amount=9000; method=CASH;"
+                            ("status=PAID; entryId=%d; plate=ABC123; kind=STAY; amount=9000; method=CASH;"
                                     + " paidAt=2026-12-09T15:05:00Z; registeredBy=%s").formatted(entryId, operatorEmail)))
                     .andExpect(jsonPath("$.content[0].newValue").value(
                             "status=VOIDED; voidedAt=2026-12-09T16:00:00Z; reason=" + REASON));
@@ -363,80 +439,78 @@ class SprintFiveAcceptanceTest {
 
     // ── RF-34 ───────────────────────────────────────────────────────
 
+    // RF-56: the vehicle pays before leaving, so its exit frees the space. A vehicle that left before RF-56 without
+    // paying still holds its space until it pays.
+
     @Nested
     class RF34_FreeTheSpaceOnPayment {
 
         @Test
-        void theSpaceStaysTakenAfterTheExitAndIsFreedByThePayment() throws Exception {
-            Integer entryId = parkedCarThatLeft();
+        void thePaidVehicleKeepsItsSpaceUntilItLeaves() throws Exception {
+            Integer entryId = parkedCar();
+            pay(entryId, "CASH").andExpect(status().isCreated());
 
             space("C-01")
                     .andExpect(jsonPath(spaceJson("C-01") + ".status").value("OCCUPIED"))
                     .andExpect(jsonPath(spaceJson("C-01") + ".currentPlate").value("ABC123"))
-                    .andExpect(jsonPath(spaceJson("C-01") + ".awaitingPayment").value(true));
+                    .andExpect(jsonPath(spaceJson("C-01") + ".awaitingPayment").value(false));
 
-            pay(entryId, "CASH").andExpect(status().isCreated());
+            exit("ABC123").andExpect(status().isOk());
 
             space("C-01")
                     .andExpect(jsonPath(spaceJson("C-01") + ".status").value("AVAILABLE"))
-                    .andExpect(jsonPath(spaceJson("C-01") + ".awaitingPayment").value(false))
                     .andExpect(jsonPath(spaceJson("C-01") + ".currentPlate").value(nullValue()))
                     .andExpect(jsonPath(spaceJson("C-01") + ".occupiedSince").value(nullValue()));
         }
 
         @Test
-        void theExitIsPushedInRealTimeAsAwaitingPayment() throws Exception {
-            at("2026-12-09T08:00:00");
-            enter("ABC123");
-            MvcResult stream = mvc.perform(get("/spaces/stream")
-                            .header("Authorization", operator)
-                            .accept(MediaType.TEXT_EVENT_STREAM))
-                    .andExpect(request().asyncStarted())
-                    .andReturn();
-
-            at("2026-12-09T10:05:00");
-            exit("ABC123").andExpect(status().isOk());
-
-            assertThat(new String(stream.getResponse().getContentAsByteArray(), StandardCharsets.UTF_8))
-                    .contains("\"code\":\"C-01\",\"vehicleType\":\"CAR\",\"status\":\"OCCUPIED\",\"currentPlate\":\"ABC123\"")
-                    .contains("\"awaitingPayment\":true");
-        }
-
-        @Test
-        void thePaymentIsPushedInRealTime() throws Exception {
-            Integer entryId = parkedCarThatLeft();
-            MvcResult stream = mvc.perform(get("/spaces/stream")
-                            .header("Authorization", operator)
-                            .accept(MediaType.TEXT_EVENT_STREAM))
-                    .andExpect(request().asyncStarted())
-                    .andReturn();
-
+        void theExitIsPushedInRealTime() throws Exception {
+            Integer entryId = parkedCar();
             pay(entryId, "CASH").andExpect(status().isCreated());
+            MvcResult stream = mvc.perform(get("/spaces/stream")
+                            .header("Authorization", operator)
+                            .accept(MediaType.TEXT_EVENT_STREAM))
+                    .andExpect(request().asyncStarted())
+                    .andReturn();
+
+            exit("ABC123").andExpect(status().isOk());
 
             assertThat(new String(stream.getResponse().getContentAsByteArray(), StandardCharsets.UTF_8))
                     .contains("\"code\":\"C-01\",\"vehicleType\":\"CAR\",\"status\":\"AVAILABLE\",\"currentPlate\":null");
         }
 
         @Test
-        void thePaymentUnblocksTheBarrier() throws Exception {
+        void theExitUnblocksTheBarrier() throws Exception {
             jdbc.update("UPDATE parking_spaces SET status = 'OCCUPIED' WHERE code <> 'C-20'");
             synchronizeEntryBarrier.synchronizeEntryBarrier();
             Integer entryId = enter("ABC123");
             at("2026-12-09T11:00:00");
-            exit("ABC123").andExpect(status().isOk());
+            pay(entryId, "CASH").andExpect(status().isCreated());
 
             mvc.perform(get("/spaces/occupancy").header("Authorization", operator))
                     .andExpect(jsonPath("$.entryBlocked").value(true));
 
-            pay(entryId, "CASH").andExpect(status().isCreated());
+            exit("ABC123").andExpect(status().isOk());
 
             mvc.perform(get("/spaces/occupancy").header("Authorization", operator))
                     .andExpect(jsonPath("$.entryBlocked").value(false));
         }
 
         @Test
+        void aVehicleThatLeftBeforePayingIsFreedByItsPayment() throws Exception {
+            Integer entryId = carThatLeftWithoutPaying();
+            space("C-01").andExpect(jsonPath(spaceJson("C-01") + ".awaitingPayment").value(true));
+
+            pay(entryId, "CASH").andExpect(status().isCreated()).andExpect(jsonPath("$.amount").value(9000));
+
+            space("C-01")
+                    .andExpect(jsonPath(spaceJson("C-01") + ".status").value("AVAILABLE"))
+                    .andExpect(jsonPath(spaceJson("C-01") + ".awaitingPayment").value(false));
+        }
+
+        @Test
         void theSameCarCanComeBackBeforePayingAndGetsAnotherSpace() throws Exception {
-            Integer firstStay = parkedCarThatLeft();
+            Integer firstStay = carThatLeftWithoutPaying();
 
             enter("ABC123");
             space("C-02")
@@ -450,11 +524,15 @@ class SprintFiveAcceptanceTest {
         }
 
         @Test
-        void paymentAfterAVoidDoesNotFreeTheSpaceOfAnotherVehicle() throws Exception {
-            Integer entryId = parkedCarThatLeft();
-            Integer paymentId = paymentId(pay(entryId, "CASH"));
+        void aLatePaymentDoesNotFreeTheSpaceOfAnotherVehicle() throws Exception {
+            Integer entryId = carThatLeftWithoutPaying();
+            Long spaceId = jdbc.queryForObject("SELECT id FROM parking_spaces WHERE code = 'C-01'", Long.class);
+            mvc.perform(patch("/spaces/{spaceId}/status", spaceId)
+                            .header("Authorization", operator)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"status\": \"AVAILABLE\"}"))
+                    .andExpect(status().isOk());
             enter("XYZ789");
-            voidPayment(paymentId, admin, REASON).andExpect(status().isOk());
 
             pay(entryId, "CARD").andExpect(status().isCreated());
 
@@ -465,7 +543,7 @@ class SprintFiveAcceptanceTest {
 
         @Test
         void aVehicleThatLeftWithoutPayingCanBeFreedByHand() throws Exception {
-            Integer entryId = parkedCarThatLeft();
+            Integer entryId = carThatLeftWithoutPaying();
             Long spaceId = jdbc.queryForObject("SELECT id FROM parking_spaces WHERE code = 'C-01'", Long.class);
 
             mvc.perform(patch("/spaces/{spaceId}/status", spaceId)
@@ -527,7 +605,7 @@ class SprintFiveAcceptanceTest {
                     .andExpect(jsonPath("$.rates[1].standard").value(1200));
 
             // 08:00 to 10:05: 3 hours at the new rate
-            parkedCarThatLeft();
+            paidCarThatLeft();
             history("ABC123").andExpect(jsonPath("$.content[0].charge.amount").value(12000));
         }
 
@@ -542,17 +620,27 @@ class SprintFiveAcceptanceTest {
         }
 
         @Test
-        void chargesAlreadyCalculatedKeepTheirRate() throws Exception {
-            Integer entryId = parkedCarThatLeft();
+        void chargesAlreadyPaidKeepTheirRate() throws Exception {
+            paidCarThatLeft();
             putRates("CAR", "{\"standard\": 4000, \"night\": 4500, \"holiday\": 5000}", admin)
                     .andExpect(status().isOk());
 
             history("ABC123").andExpect(jsonPath("$.content[0].charge.amount").value(9000));
-            pay(entryId, "CASH").andExpect(jsonPath("$.amount").value(9000));
+        }
+
+        @Test
+        void aVehicleInsidePaysTheRateInForceWhenItPays() throws Exception {
+            Integer entryId = parkedCar();
+            putRates("CAR", "{\"standard\": 4000, \"night\": 4500, \"holiday\": 5000}", admin)
+                    .andExpect(status().isOk());
+
+            pay(entryId, "CASH").andExpect(jsonPath("$.amount").value(12000));
         }
 
         @Test
         void theChangeIsAuditedWithTheOldAndNewValues() throws Exception {
+            // The audit log is shared: this change has to be the most recent one
+            at("2026-12-09T11:00:00");
             putRates("CAR", "{\"standard\": 4000, \"night\": 3500, \"holiday\": 5000}", admin)
                     .andExpect(status().isOk());
 
@@ -637,9 +725,9 @@ class SprintFiveAcceptanceTest {
             at("2026-12-10T08:00:00");
             enter("ABC123");
             at("2026-12-10T09:30:00");
-            exit("ABC123")
-                    .andExpect(jsonPath("$.charge.rateType").value("HOLIDAY"))
-                    .andExpect(jsonPath("$.charge.amount").value(8000));
+            vehicleStatus("ABC123")
+                    .andExpect(jsonPath("$.amountDue.charge.rateType").value("HOLIDAY"))
+                    .andExpect(jsonPath("$.amountDue.charge.amount").value(8000));
         }
 
         @Test
@@ -703,9 +791,9 @@ class SprintFiveAcceptanceTest {
             // A motorcycle for 20 minutes: 1 hour at 1 200, below the new minimum
             enter("ABC12D");
             at("2026-12-09T10:20:00");
-            exit("ABC12D")
-                    .andExpect(jsonPath("$.charge.minimumApplied").value(true))
-                    .andExpect(jsonPath("$.charge.amount").value(2000));
+            vehicleStatus("ABC12D")
+                    .andExpect(jsonPath("$.amountDue.charge.minimumApplied").value(true))
+                    .andExpect(jsonPath("$.amountDue.charge.amount").value(2000));
 
             lastAudit("MINIMUM_CHARGE_UPDATED")
                     .andExpect(jsonPath("$.content[0].oldValue").value("minimumCharge=1500"))
@@ -748,7 +836,7 @@ class SprintFiveAcceptanceTest {
 
         @Test
         void filtersByStatus() throws Exception {
-            parkedCarThatLeft();
+            paidCarThatLeft();
             enter("DEF456");
 
             historyWith("status", "ACTIVE").andExpect(jsonPath("$.content[*].plate", contains("DEF456")));
@@ -787,10 +875,6 @@ class SprintFiveAcceptanceTest {
     @Nested
     class RF47_VehicleStatus {
 
-        private ResultActions vehicleStatus(String plate) throws Exception {
-            return mvc.perform(get("/entries/vehicle-status/{plate}", plate).header("Authorization", operator));
-        }
-
         @Test
         void aVehicleInsideShowsItsSpaceEntryTimeAndWhatItWouldPayNow() throws Exception {
             at("2026-12-09T08:00:00");
@@ -805,13 +889,38 @@ class SprintFiveAcceptanceTest {
                     .andExpect(jsonPath("$.entry.entryTime").value("2026-12-09T13:00:00Z"))
                     .andExpect(jsonPath("$.checkedAt").value("2026-12-09T15:05:00Z"))
                     .andExpect(jsonPath("$.minutesInside").value(125))
-                    .andExpect(jsonPath("$.estimatedCharge.billedHours").value(3))
-                    .andExpect(jsonPath("$.estimatedCharge.amount").value(9000));
+                    .andExpect(jsonPath("$.amountDue.kind").value("STAY"))
+                    .andExpect(jsonPath("$.amountDue.chargedUntil").value("2026-12-09T15:05:00Z"))
+                    .andExpect(jsonPath("$.amountDue.charge.billedHours").value(3))
+                    .andExpect(jsonPath("$.amountDue.charge.amount").value(9000))
+                    .andExpect(jsonPath("$.amountPaid").value(0))
+                    .andExpect(jsonPath("$.exitDeadline").value(nullValue()));
         }
 
         @Test
-        void aVehicleThatLeftWithoutPayingStillHoldsItsSpace() throws Exception {
-            parkedCarThatLeft();
+        void aVehicleThatPaidIsReadyToLeaveUntilTheDeadline() throws Exception {
+            Integer entryId = parkedCar();
+            pay(entryId, "CASH").andExpect(status().isCreated());
+
+            vehicleStatus("ABC123")
+                    .andExpect(jsonPath("$.state").value("READY_TO_LEAVE"))
+                    .andExpect(jsonPath("$.amountDue").value(nullValue()))
+                    .andExpect(jsonPath("$.amountPaid").value(9000))
+                    .andExpect(jsonPath("$.exitDeadline").value("2026-12-09T15:20:00Z"));
+
+            // After the 15 minutes the time runs again
+            at("2026-12-09T10:21:00");
+            vehicleStatus("ABC123")
+                    .andExpect(jsonPath("$.state").value("INSIDE"))
+                    .andExpect(jsonPath("$.amountDue.kind").value("EXTRA"))
+                    .andExpect(jsonPath("$.amountDue.chargedFrom").value("2026-12-09T15:05:00Z"))
+                    .andExpect(jsonPath("$.amountDue.charge.amount").value(3000))
+                    .andExpect(jsonPath("$.amountPaid").value(9000));
+        }
+
+        @Test
+        void aVehicleThatLeftBeforePayingStillHoldsItsSpace() throws Exception {
+            carThatLeftWithoutPaying();
 
             vehicleStatus("ABC123")
                     .andExpect(status().isOk())
@@ -820,13 +929,12 @@ class SprintFiveAcceptanceTest {
                     .andExpect(jsonPath("$.entry.paymentStatus").value("PENDING"))
                     .andExpect(jsonPath("$.entry.charge.amount").value(9000))
                     .andExpect(jsonPath("$.minutesInside").value(nullValue()))
-                    .andExpect(jsonPath("$.estimatedCharge").value(nullValue()));
+                    .andExpect(jsonPath("$.amountDue.charge.amount").value(9000));
         }
 
         @Test
         void aVehicleThatPaidHasLeft() throws Exception {
-            Integer entryId = parkedCarThatLeft();
-            pay(entryId, "CASH").andExpect(status().isCreated());
+            paidCarThatLeft();
 
             vehicleStatus("ABC123")
                     .andExpect(status().isOk())
@@ -837,8 +945,7 @@ class SprintFiveAcceptanceTest {
 
         @Test
         void theLatestEntryIsShown() throws Exception {
-            Integer entryId = parkedCarThatLeft();
-            pay(entryId, "CASH").andExpect(status().isCreated());
+            paidCarThatLeft();
             at("2026-12-09T11:00:00");
             enter("ABC123");
 
@@ -888,19 +995,16 @@ class SprintFiveAcceptanceTest {
         at("2026-12-01T09:00:00");
         enter("XYZ12A");
         at("2026-12-01T09:30:00");
-        pay(JsonPath.read(exit("XYZ12A").andReturn().getResponse().getContentAsString(), "$.id"), "CARD")
-                .andExpect(status().isCreated());
+        payAndLeave("XYZ12A", "CARD");
         at("2026-12-01T10:05:00");
-        pay(JsonPath.read(exit("ABC123").andReturn().getResponse().getContentAsString(), "$.id"), "CASH")
-                .andExpect(status().isCreated());
+        payAndLeave("ABC123", "CASH");
 
         at("2026-12-02T08:30:00");
         enter("ABC123");
         at("2026-12-02T08:45:00");
         cancel(enter("DEF456"), operator).andExpect(status().isOk());
         at("2026-12-02T09:00:00");
-        Integer voided = paymentId(pay(
-                JsonPath.read(exit("ABC123").andReturn().getResponse().getContentAsString(), "$.id"), "TRANSFER"));
+        Integer voided = paymentId(payAndLeave("ABC123", "TRANSFER"));
         voidPayment(voided, admin, REASON).andExpect(status().isOk());
         at("2026-12-02T09:15:00");
         enter("GHI789");
@@ -1247,11 +1351,9 @@ class SprintFiveAcceptanceTest {
             at("2026-12-09T08:30:00");
             enter("XYZ12A");
             at("2026-12-09T09:00:00");
-            pay(JsonPath.read(exit("ABC123").andReturn().getResponse().getContentAsString(), "$.id"), "CASH")
-                    .andExpect(status().isCreated());
+            payAndLeave("ABC123", "CASH");
             at("2026-12-09T09:10:00");
-            Integer card = paymentId(pay(
-                    JsonPath.read(exit("XYZ12A").andReturn().getResponse().getContentAsString(), "$.id"), "CARD"));
+            Integer card = paymentId(payAndLeave("XYZ12A", "CARD"));
             voidPayment(card, admin, REASON).andExpect(status().isOk());
             at("2026-12-09T09:15:00");
             cancel(enter("DEF456"), operator).andExpect(status().isOk());
@@ -1353,8 +1455,9 @@ class SprintFiveAcceptanceTest {
 
         @Test
         void theClosingDoesNotChangeWhenAPaymentIsVoidedLater() throws Exception {
-            Integer entryId = parkedCarThatLeft();
+            Integer entryId = parkedCar();
             Integer paymentId = paymentId(pay(entryId, "CASH"));
+            exit("ABC123").andExpect(status().isOk());
             Integer closureId = closureId(closeShift(operator, "{}"));
             voidPayment(paymentId, admin, REASON).andExpect(status().isOk());
 
@@ -1504,8 +1607,22 @@ class SprintFiveAcceptanceTest {
         }
 
         @Test
+        void aPaidEntryCannotBeCancelled() throws Exception {
+            Integer entryId = parkedCar();
+            Integer paymentId = paymentId(pay(entryId, "CASH"));
+
+            cancel(entryId, admin)
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value(
+                            "El ingreso tiene pagos registrados; anúlalos antes de cancelarlo"));
+
+            voidPayment(paymentId, admin, REASON).andExpect(status().isOk());
+            cancel(entryId, admin).andExpect(status().isOk());
+        }
+
+        @Test
         void aVehicleThatLeftCannotHaveItsEntryCancelled() throws Exception {
-            Integer entryId = parkedCarThatLeft();
+            Integer entryId = paidCarThatLeft();
 
             cancel(entryId, admin)
                     .andExpect(status().isConflict())
@@ -1539,6 +1656,114 @@ class SprintFiveAcceptanceTest {
         @Test
         void unknownEntryReturns404() throws Exception {
             cancel(999999, admin).andExpect(status().isNotFound());
+        }
+    }
+
+    // ── RF-56: pay before leaving ───────────────────────────────────
+
+    @Nested
+    class RF56_PayBeforeExit {
+
+        @Test
+        void theExitWaitsForThePaymentAndSaysHowMuchIsDue() throws Exception {
+            parkedCar();
+
+            exit("ABC123")
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value("El vehículo ABC123 debe pagar $ 9.000 antes de salir"));
+
+            vehicleStatus("ABC123").andExpect(jsonPath("$.state").value("INSIDE"));
+            space("C-01").andExpect(jsonPath(spaceJson("C-01") + ".currentPlate").value("ABC123"));
+        }
+
+        @Test
+        void aPaidVehicleLeavesWithinTheFifteenMinutes() throws Exception {
+            Integer entryId = parkedCar();
+            pay(entryId, "CASH")
+                    .andExpect(jsonPath("$.kind").value("STAY"))
+                    .andExpect(jsonPath("$.chargedFrom").value("2026-12-09T13:00:00Z"))
+                    .andExpect(jsonPath("$.chargedUntil").value("2026-12-09T15:05:00Z"))
+                    .andExpect(jsonPath("$.exitDeadline").value("2026-12-09T15:20:00Z"));
+
+            at("2026-12-09T10:20:00");
+            exit("ABC123")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("CLOSED"))
+                    .andExpect(jsonPath("$.exitTime").value("2026-12-09T15:20:00Z"))
+                    .andExpect(jsonPath("$.paymentStatus").value("PAID"))
+                    .andExpect(jsonPath("$.amountPaid").value(9000));
+
+            space("C-01").andExpect(jsonPath(spaceJson("C-01") + ".status").value("AVAILABLE"));
+            mvc.perform(get("/audit-log").param("action", "VEHICLE_EXIT_REGISTERED")
+                            .param("entityId", String.valueOf(entryId)).header("Authorization", admin))
+                    .andExpect(jsonPath("$.content[0].newValue").value("plate=ABC123; space=C-01; status=CLOSED;"
+                            + " durationMinutes=140; amountPaid=9000; spaceReleased=true; source=MANUAL"));
+        }
+
+        @Test
+        void afterTheFifteenMinutesTheExtraTimeIsChargedAndGivesANewDeadline() throws Exception {
+            Integer entryId = parkedCar();
+            pay(entryId, "CASH").andExpect(status().isCreated());
+
+            at("2026-12-09T10:21:00");
+            exit("ABC123")
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value("El vehículo ABC123 superó los 15 minutos para salir"
+                            + " después de pagar; debe pagar $ 3.000 de tiempo adicional"));
+
+            pay(entryId, "CARD")
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.kind").value("EXTRA"))
+                    .andExpect(jsonPath("$.chargedFrom").value("2026-12-09T15:05:00Z"))
+                    .andExpect(jsonPath("$.chargedUntil").value("2026-12-09T15:21:00Z"))
+                    .andExpect(jsonPath("$.amount").value(3000))
+                    .andExpect(jsonPath("$.exitDeadline").value("2026-12-09T15:36:00Z"));
+
+            at("2026-12-09T10:30:00");
+            exit("ABC123").andExpect(status().isOk()).andExpect(jsonPath("$.amountPaid").value(12000));
+            history("ABC123")
+                    .andExpect(jsonPath("$.content[0].charge.amount").value(9000))
+                    .andExpect(jsonPath("$.content[0].amountPaid").value(12000))
+                    .andExpect(jsonPath("$.content[0].payment.kind").value("EXTRA"));
+        }
+
+        @Test
+        void theExtraTimeHasNoMinimumCharge() throws Exception {
+            at("2026-12-09T08:00:00");
+            Integer entryId = enter("ABC12D");
+            at("2026-12-09T10:05:00");
+            pay(entryId, "CASH").andExpect(jsonPath("$.amount").value(3600));
+
+            // 10 minutes past the deadline: 1 hour at 1 200, below the 1 500 minimum
+            at("2026-12-09T10:30:00");
+            pay(entryId, "CASH")
+                    .andExpect(jsonPath("$.kind").value("EXTRA"))
+                    .andExpect(jsonPath("$.amount").value(1200));
+        }
+
+        @Test
+        void aPaymentWithinTheFifteenMinutesIsRejected() throws Exception {
+            Integer entryId = parkedCar();
+            pay(entryId, "CASH").andExpect(status().isCreated());
+
+            at("2026-12-09T10:15:00");
+            pay(entryId, "CASH").andExpect(status().isConflict());
+        }
+
+        @Test
+        void voidingTheExtraPaymentBringsBackWhatIsDue() throws Exception {
+            Integer entryId = parkedCar();
+            pay(entryId, "CASH").andExpect(status().isCreated());
+            at("2026-12-09T10:21:00");
+            Integer extra = paymentId(pay(entryId, "CASH"));
+
+            voidPayment(extra, admin, REASON).andExpect(status().isOk());
+
+            vehicleStatus("ABC123")
+                    .andExpect(jsonPath("$.state").value("INSIDE"))
+                    .andExpect(jsonPath("$.amountDue.kind").value("EXTRA"))
+                    .andExpect(jsonPath("$.amountPaid").value(9000));
+            exit("ABC123").andExpect(status().isConflict());
         }
     }
 }

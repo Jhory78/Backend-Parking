@@ -5,6 +5,7 @@ import com.parking.application.port.in.VoidPaymentCommand;
 import com.parking.domain.entity.Charge;
 import com.parking.domain.entity.Payment;
 import com.parking.domain.entity.RateType;
+import com.parking.domain.entity.StayBilling;
 import com.parking.domain.entity.Tariff;
 import com.parking.domain.entity.TariffOverview;
 import com.parking.domain.entity.TariffSettings;
@@ -63,9 +64,15 @@ public class BillingRestMapper {
                 payment.getId(),
                 payment.getEntry().getId(),
                 payment.getPlate(),
+                payment.getKind(),
+                payment.getChargedFrom(),
+                payment.getChargedUntil(),
                 payment.getAmount(),
                 payment.getMethod(),
                 payment.getPaidAt(),
+                payment.isVoided() || !payment.getEntry().isActive()
+                        ? null
+                        : payment.getPaidAt().plus(StayBilling.EXIT_GRACE),
                 toOperator(payment.getRegisteredBy()),
                 payment.isVoided(),
                 payment.getVoidedAt(),
@@ -73,10 +80,10 @@ public class BillingRestMapper {
                 payment.getVoidReason());
     }
 
-    /** RF-31. Every paid entry has a charge: payments are only registered for charged entries. */
+    /** RF-31: the charge comes from the payment, which can be the stay or extra time (RF-56). */
     public ReceiptResponse toReceipt(Payment payment) {
         VehicleEntry entry = payment.getEntry();
-        Charge charge = entry.getCharge();
+        Charge charge = payment.getCharge();
         return new ReceiptResponse(
                 "RC-%06d".formatted(payment.getId()),
                 payment.getId(),
@@ -87,6 +94,9 @@ public class BillingRestMapper {
                 entry.getEntryTime(),
                 entry.getExitTime(),
                 entry.durationMinutes(),
+                payment.getKind(),
+                payment.getChargedFrom(),
+                payment.getChargedUntil(),
                 new EntryResponse.ChargeSummary(charge.rateType(), charge.hourlyRate(), charge.billedHours(),
                         charge.minimumApplied(), payment.getAmount()),
                 payment.getMethod(),

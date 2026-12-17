@@ -8,6 +8,7 @@ import com.parking.application.port.in.RegisterEntryUseCase;
 import com.parking.application.port.in.RegisterExitUseCase;
 import com.parking.domain.entity.EntryHistoryQuery;
 import com.parking.domain.entity.EntryStatus;
+import com.parking.domain.entity.VehicleStatus;
 import com.parking.domain.entity.VehicleType;
 import com.parking.infrastructure.adapter.in.rest.dto.EntryHistoryResponse;
 import com.parking.infrastructure.adapter.in.rest.dto.EntryResponse;
@@ -67,11 +68,27 @@ public class EntryController {
         return mapper.toResponse(registerEntryUseCase.registerEntry(mapper.toCommand(request, currentUserId)));
     }
 
-    /** Closes the active entry of the plate and calculates its charge; the space is freed when it is paid (RF-34). */
+    /**
+     * RF-56: the operator types the plate of a vehicle that already paid. Closes its entry, frees its space and
+     * opens the exit barrier; 409 when it has to pay first or pay extra time.
+     */
     @PostMapping(ApiRoutes.ENTRIES_EXIT)
     public EntryResponse registerExit(@Valid @RequestBody RegisterExitRequest request,
                                       @AuthenticationPrincipal(expression = "id") Long currentUserId) {
-        return mapper.toResponse(registerExitUseCase.registerExit(request.plate(), currentUserId));
+        VehicleStatus status = registerExitUseCase.registerExit(request.plate(), currentUserId);
+        return mapper.toResponse(status.entry(), status.validPayments());
+    }
+
+    /**
+     * RF-23, RF-24, RF-56: the camera of the exit reads the plate (JPEG or PNG up to 5 MB) and the barrier opens
+     * if the vehicle paid; 409 when it has to pay first, 422 when the plate cannot be read.
+     */
+    @PostMapping(path = ApiRoutes.ENTRIES_EXIT_CAMERA, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public EntryResponse registerExitByCamera(@RequestPart("image") MultipartFile image,
+                                              @AuthenticationPrincipal(expression = "id") Long currentUserId)
+            throws IOException {
+        VehicleStatus status = registerExitUseCase.registerExitByCamera(image.getBytes(), currentUserId);
+        return mapper.toResponse(status.entry(), status.validPayments());
     }
 
     /**

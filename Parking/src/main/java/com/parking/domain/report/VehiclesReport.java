@@ -3,6 +3,7 @@ package com.parking.domain.report;
 import com.parking.domain.entity.EntryStatus;
 import com.parking.domain.entity.Payment;
 import com.parking.domain.entity.PaymentStatus;
+import com.parking.domain.entity.StayBilling;
 import com.parking.domain.entity.VehicleEntry;
 import com.parking.domain.entity.VehicleType;
 
@@ -41,7 +42,11 @@ public record VehiclesReport(LocalDate from, LocalDate to, String timeZone, Inst
     public record VehicleTypeCount(VehicleType vehicleType, int entries) {
     }
 
-    /** @param amountCharged null while the vehicle is inside, and for stays closed before rates existed. */
+    /**
+     * @param amountCharged what the stay was charged: its valid payments (RF-56: stay and extra time), else the
+     *                      unpaid charge; null while the vehicle is inside without paying, and for stays closed
+     *                      before rates existed.
+     */
     public record ServedVehicle(Long entryId, String plate, VehicleType vehicleType, String space,
                                 Instant entryTime, Instant exitTime, Long durationMinutes, EntryStatus status,
                                 Long amountCharged, PaymentStatus paymentStatus) {
@@ -49,10 +54,10 @@ public record VehiclesReport(LocalDate from, LocalDate to, String timeZone, Inst
 
     /**
      * @param entries        entries with {@code entryTime} inside the period, cancelled ones included.
-     * @param paymentByEntry valid payments of those entries, by entry id.
+     * @param paymentsByEntry valid payments of those entries, by entry id.
      */
-    public static VehiclesReport of(ReportPeriod period, List<VehicleEntry> entries, Map<Long, Payment> paymentByEntry,
-                                    Instant generatedAt) {
+    public static VehiclesReport of(ReportPeriod period, List<VehicleEntry> entries,
+                                    Map<Long, List<Payment>> paymentsByEntry, Instant generatedAt) {
         List<VehicleEntry> served = entries.stream()
                 .filter(entry -> entry.getStatus() != EntryStatus.CANCELLED)
                 .sorted(Comparator.comparing(VehicleEntry::getEntryTime).thenComparing(VehicleEntry::getId))
@@ -83,12 +88,14 @@ public record VehiclesReport(LocalDate from, LocalDate to, String timeZone, Inst
 
         List<ServedVehicle> detail = served.stream()
                 .map(entry -> {
-                    Payment payment = paymentByEntry.get(entry.getId());
+                    List<Payment> payments = paymentsByEntry.getOrDefault(entry.getId(), List.of());
+                    Long amountCharged = payments.isEmpty()
+                            ? (entry.getCharge() == null ? null : entry.getCharge().amount())
+                            : Long.valueOf(payments.stream().mapToLong(Payment::getAmount).sum());
                     return new ServedVehicle(entry.getId(), entry.getPlate(), entry.getVehicleType(),
                             entry.getSpace().getCode(), entry.getEntryTime(), entry.getExitTime(),
-                            entry.durationMinutes(), entry.getStatus(),
-                            entry.getCharge() == null ? null : entry.getCharge().amount(),
-                            PaymentStatus.of(entry, payment));
+                            entry.durationMinutes(), entry.getStatus(), amountCharged,
+                            PaymentStatus.of(entry, StayBilling.lastPayment(payments).orElse(null)));
                 })
                 .toList();
 

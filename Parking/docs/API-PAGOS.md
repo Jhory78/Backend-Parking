@@ -4,22 +4,20 @@ Para el equipo de frontend. Cubre RF-31 a RF-34 y la cancelación de un ingreso 
 [API-COBROS.md](API-COBROS.md); las generalidades (base URL, token, fechas en UTC, formato de errores) son las de
 [API-INGRESOS-SALIDAS.md](API-INGRESOS-SALIDAS.md).
 
-## Qué cambia en el flujo (RF-34)
+## La plaza y el pago (RF-34, RF-56)
 
 ```
-POST /entries/exit ──► el vehículo sale, la plaza SIGUE OCUPADA ──► POST /payments ──► la plaza se libera
+POST /payments ──► (15 minutos) ──► POST /entries/exit ──► la plaza se libera y se abre la barrera de salida
 ```
 
-- `POST /entries/exit` cierra el ingreso y calcula el cobro, pero **ya no libera la plaza**: queda `OCCUPIED`
-  con su `currentPlate` y el campo nuevo **`awaitingPayment: true`** de `SpaceResponse` hasta que se pague. La
-  salida emite el evento SSE `occupancy` con ese cambio, así que el mapa puede mostrar la plaza como "pendiente de
-  pago" (el vehículo ya no está dentro).
-- `POST /payments` libera la plaza y emite el evento SSE `occupancy`, igual que antes lo hacía la salida. Si el
-  parqueadero estaba lleno, la barrera se desbloquea con el pago.
+- RF-56: el vehículo **paga antes de salir**, así que la salida libera la plaza y emite el evento SSE `occupancy`.
+  Si el parqueadero estaba lleno, la barrera de entrada se desbloquea con la salida.
+- **Datos anteriores a RF-56:** un vehículo que salió sin pagar dejó su plaza `OCCUPIED` con su `currentPlate` y
+  **`awaitingPayment: true`** de `SpaceResponse`. `POST /payments` sobre ese ingreso libera la plaza.
 - **El vehículo se fue sin pagar:** `PATCH /spaces/{id}/status` con `AVAILABLE` libera una plaza con
-  `awaitingPayment: true` (antes daba 409).
-  El cobro sigue `PENDING` y se puede pagar después. Con el vehículo todavía dentro sigue dando 409.
-- La misma placa puede volver a entrar antes de pagar la estadía anterior: recibe otra plaza.
+  `awaitingPayment: true`. El cobro sigue `PENDING` y se puede pagar después. Con el vehículo todavía dentro da
+  409.
+- La misma placa puede volver a entrar antes de pagar una estadía anterior pendiente: recibe otra plaza.
 
 ---
 
@@ -38,8 +36,11 @@ Operarios y administradores. El `paymentId` es el `id` de `POST /payments` o `pa
   "vehicleType": "CAR",
   "space": "C-01",
   "entryTime": "2026-12-09T13:00:00Z",
-  "exitTime": "2026-12-09T15:05:00Z",
-  "durationMinutes": 125,
+  "exitTime": "2026-12-09T15:10:00Z",
+  "durationMinutes": 130,
+  "kind": "STAY",
+  "chargedFrom": "2026-12-09T13:00:00Z",
+  "chargedUntil": "2026-12-09T15:05:00Z",
   "charge": { "rateType": "STANDARD", "hourlyRate": 3000, "billedHours": 3, "minimumApplied": false, "amount": 9000 },
   "method": "CASH",
   "paidAt": "2026-12-09T15:05:00Z",
@@ -50,7 +51,9 @@ Operarios y administradores. El `paymentId` es el `id` de `POST /payments` o `pa
 }
 ```
 
-Un pago anulado conserva su comprobante, con `voided: true`: hay que mostrarlo como **ANULADO**.
+Un pago anulado conserva su comprobante, con `voided: true`: hay que mostrarlo como **ANULADO**. `kind` dice si
+el pago es de la estadía (`STAY`) o de tiempo adicional (`EXTRA`), y `chargedFrom`/`chargedUntil` el periodo
+cobrado. Como se paga antes de salir, `exitTime` y `durationMinutes` son `null` si el vehículo sigue dentro.
 
 | Código | `message` | Cuándo |
 |---|---|---|
@@ -76,8 +79,12 @@ de anularlo.
 **200 OK**: el `PaymentResponse` anulado (`voided: true`, `voidedAt`, `voidedBy`, `voidReason`).
 
 - El pago **no se borra**: queda marcado como anulado, con quién, cuándo y por qué.
-- El ingreso vuelve a `paymentStatus: "PENDING"` (y `payment: null`) en el historial, y se puede pagar otra vez
-  con `POST /payments`. Ese nuevo pago no toca la plaza: ya se había liberado.
+- RF-56: solo se anula el **último pago válido** del ingreso; así los periodos cobrados no quedan con huecos.
+- Lo anulado vuelve a quedar por pagar:
+  - **Vehículo dentro:** si se anula la estadía, el ingreso vuelve a `NO_CHARGE` y el nuevo pago se recalcula a la
+    hora en que se haga; si se anula un tiempo adicional, vuelve a deberlo. No puede salir hasta pagar.
+  - **Vehículo que ya salió:** el ingreso vuelve a `PENDING` y se puede pagar otra vez con `POST /payments`. Ese
+    nuevo pago no toca la plaza: ya se había liberado.
 - La auditoría registra `PAYMENT_VOIDED` (RF-33): en `oldValue` el pago anulado (monto, método, placa, quién lo
   registró) y en `newValue` la hora y el motivo.
 
@@ -88,14 +95,14 @@ de anularlo.
 | 403 | `No tiene permisos para esta operación` | — | No es administrador |
 | 404 | `El pago no existe` | — | `paymentId` desconocido |
 | 409 | `El pago 7 ya fue anulado` | — | Ya estaba anulado |
+| 409 | `Solo se puede anular el último pago del ingreso; anula primero los pagos posteriores` | — | Hay un pago válido posterior |
 
 ---
 
 ## `POST /entries/{entryId}/cancel`: cancelar un ingreso por error
 
 Para "Corregir placa": un ingreso registrado con la placa mal leída **se cancela** en vez de registrarle la salida.
-No genera cobro y libera la plaza de inmediato. Con la regla del RF-34, registrar la salida dejaría la plaza
-ocupada hasta pagar un cobro que no corresponde.
+No genera cobro y libera la plaza de inmediato. Registrar la salida exigiría pagar un cobro que no corresponde.
 
 **Request**: `{ "reason": "La cámara leyó mal la placa" }` (5 a 255 caracteres).
 
@@ -112,6 +119,7 @@ ocupada hasta pagar un cobro que no corresponde.
 | 404 | `El ingreso no existe` | `entryId` desconocido |
 | 409 | `Solo se puede cancelar un ingreso en los primeros 15 minutos; después debe hacerlo un administrador o registrarse la salida` | Operario fuera de plazo |
 | 409 | `El ingreso de ABC123 ya no está activo: el vehículo ya salió o el ingreso fue cancelado` | Ya salió o ya estaba cancelado |
+| 409 | `El ingreso tiene pagos registrados; anúlalos antes de cancelarlo` | RF-56: ya pagó; primero un administrador anula los pagos |
 
 `POST /payments` sobre un ingreso cancelado responde 409
 `Este ingreso no tiene cobro: fue cancelado o se cerró antes de que existieran las tarifas`.
@@ -148,8 +156,11 @@ export interface ReceiptResponse {
   vehicleType: VehicleType;
   space: string;                                    // código de la plaza
   entryTime: string;
-  exitTime: string;
-  durationMinutes: number;
+  exitTime: string | null;                          // null si sigue dentro (RF-56)
+  durationMinutes: number | null;
+  kind: PaymentKind;                                // 'STAY' | 'EXTRA'
+  chargedFrom: string;
+  chargedUntil: string;
   charge: ChargeSummary;
   method: PaymentMethod;
   paidAt: string;

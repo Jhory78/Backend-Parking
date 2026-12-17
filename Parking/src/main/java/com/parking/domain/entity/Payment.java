@@ -1,10 +1,10 @@
 package com.parking.domain.entity;
 
-import com.parking.domain.exception.ChargeNotAvailableException;
-import com.parking.domain.exception.EntryStillActiveException;
 import com.parking.domain.exception.FieldValidationException;
 import com.parking.domain.exception.PaymentAlreadyVoidedException;
+import jakarta.persistence.AttributeOverride;
 import jakarta.persistence.Column;
+import jakarta.persistence.Embedded;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -23,8 +23,11 @@ import java.time.Instant;
 /**
  * Payment of the charge of a stay (RF-30): plate, amount and method.
  * <p>
+ * Since RF-56 the vehicle pays before leaving: first its stay, and then every extra time it stays more than
+ * {@link StayBilling#EXIT_GRACE} after a payment. Each payment covers {@code chargedFrom} to {@code chargedUntil}.
+ * <p>
  * Payments are never deleted. A wrong one is voided (RF-32) and kept with who voided it, when and why;
- * the entry can then be paid again. An entry has at most one valid payment.
+ * the entry can then be paid again.
  */
 @Entity
 @Table(name = "payments")
@@ -44,8 +47,8 @@ public class Payment {
     private VehicleEntry entry;
 
     /**
-     * Same as the entry id while the payment is valid and null once voided. Its UNIQUE constraint keeps one
-     * valid payment per entry, even when two are registered at the same time.
+     * Same as the entry id while the payment is valid and null once voided. UNIQUE with {@code chargedFrom}: two
+     * valid payments of the same entry cannot cover the same time, even when registered at the same moment.
      */
     @Getter(AccessLevel.NONE)
     @Column(name = "active_entry_id", unique = true)
@@ -54,9 +57,22 @@ public class Payment {
     @Column(nullable = false, length = 10)
     private String plate;
 
-    /** Whole Colombian pesos: always the amount calculated at the exit. */
-    @Column(nullable = false)
-    private long amount;
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private PaymentKind kind;
+
+    /** RF-56: the entry for the stay, the previous payment for extra time. */
+    @Column(name = "charged_from", nullable = false)
+    private Instant chargedFrom;
+
+    /** RF-56: the payment, or the exit for stays that left before paying (before RF-56). */
+    @Column(name = "charged_until", nullable = false)
+    private Instant chargedUntil;
+
+    /** How much was charged and why; the amount is in whole Colombian pesos and is never typed by the operator. */
+    @Embedded
+    @AttributeOverride(name = "amount", column = @Column(name = "amount", nullable = false))
+    private Charge charge;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
@@ -81,23 +97,18 @@ public class Payment {
     private String voidReason;
 
     /**
-     * The amount is not typed by the operator: it is the charge calculated at the exit.
-     *
-     * @throws EntryStillActiveException   when the vehicle has not left yet.
-     * @throws ChargeNotAvailableException when the entry has no charge (cancelled, or closed before rates existed).
+     * @param due what the entry owes at {@code paidAt}, from {@link StayBilling#amountDue}.
      */
-    public static Payment register(VehicleEntry entry, PaymentMethod method, Instant paidAt, User registeredBy) {
-        if (entry.isActive()) {
-            throw new EntryStillActiveException(entry.getPlate());
-        }
-        if (entry.getCharge() == null) {
-            throw new ChargeNotAvailableException();
-        }
+    public static Payment register(VehicleEntry entry, AmountDue due, PaymentMethod method, Instant paidAt,
+                                   User registeredBy) {
         Payment payment = new Payment();
         payment.entry = entry;
         payment.activeEntryId = entry.getId();
         payment.plate = entry.getPlate();
-        payment.amount = entry.getCharge().amount();
+        payment.kind = due.kind();
+        payment.chargedFrom = due.chargedFrom();
+        payment.chargedUntil = due.chargedUntil();
+        payment.charge = due.charge();
         payment.method = method;
         payment.paidAt = paidAt;
         payment.registeredBy = registeredBy;
@@ -128,5 +139,10 @@ public class Payment {
 
     public boolean isVoided() {
         return voidedAt != null;
+    }
+
+    /** Whole Colombian pesos. */
+    public long getAmount() {
+        return charge.amount();
     }
 }
